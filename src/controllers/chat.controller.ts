@@ -65,7 +65,31 @@ export const obtenerMisConversaciones = async (
       orderBy: { actualizado_en: "desc" },
     });
 
-    const conversaciones = solicitudes.map((s) => {
+    const ESTADOS_CERRADOS = new Set([
+      "FINALIZADO",
+      "CANCELADO",
+      "RECHAZADO",
+      "BLOQUEADO",
+    ]);
+    const mapaPorPar = new Map<string, (typeof solicitudes)[number]>();
+    for (const s of solicitudes) {
+      const clavePar = `${s.cliente_id}_${s.servicio.profesional_id}`;
+      const existente = mapaPorPar.get(clavePar);
+      if (!existente) {
+        mapaPorPar.set(clavePar, s);
+        continue;
+      }
+      const sActiva = !ESTADOS_CERRADOS.has(s.estado_solicitud_trabajo);
+      const existenteActiva = !ESTADOS_CERRADOS.has(
+        existente.estado_solicitud_trabajo,
+      );
+      if (sActiva && !existenteActiva) {
+        mapaPorPar.set(clavePar, s);
+      }
+    }
+    const solicitudesUnicas = Array.from(mapaPorPar.values());
+
+    const conversaciones = solicitudesUnicas.map((s) => {
       const ultimoMensaje = s.mensajes[0];
 
       const clientParticipant = {
@@ -109,9 +133,10 @@ export const obtenerMisConversaciones = async (
               : ultimoMensaje.contenido
           : "Sin mensajes aún",
         timestamp: ultimoMensaje
-          ? new Date(ultimoMensaje.enviado_en).toLocaleTimeString([], {
+          ? new Date(ultimoMensaje.enviado_en).toLocaleTimeString("es-AR", {
             hour: "2-digit",
             minute: "2-digit",
+            timeZone: "America/Argentina/Buenos_Aires",
           })
           : "Nuevo",
         unreadCount: 0,
@@ -217,6 +242,9 @@ export const iniciarConversacion = async (
       where: {
         cliente_id: userId,
         servicio: { profesional_id: pro.id },
+        estado_solicitud_trabajo: {
+          notIn: ["FINALIZADO", "CANCELADO", "RECHAZADO", "BLOQUEADO"],
+        },
       },
       orderBy: { actualizado_en: "desc" },
     });
@@ -985,6 +1013,85 @@ export const responderPropuestaVisita = async (
       where: { id: mensaje_id },
       data: { contenido: nuevoContenido },
     });
+
+    if (nuevo_estado === "ACEPTADA") {
+      const updateSolicitudData: {
+        fecha_solicitada?: Date;
+        franja_horaria?: string;
+        descripcion?: string;
+        monto_acordado?: number;
+        estado_solicitud_trabajo?: "ACEPTADO";
+      } = {};
+
+      if (typeof propuestaData.fecha === "string" && propuestaData.fecha.trim()) {
+        const rawFecha = propuestaData.fecha.trim();
+        const isoMatch = rawFecha.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        const latamMatch = rawFecha.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+        let parsedDate: Date | null = null;
+        if (isoMatch) {
+          parsedDate = new Date(`${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}T12:00:00Z`);
+        } else if (latamMatch) {
+          parsedDate = new Date(
+            `${latamMatch[3]}-${latamMatch[2].padStart(2, "0")}-${latamMatch[1].padStart(2, "0")}T12:00:00Z`,
+          );
+        } else {
+          const d = new Date(rawFecha);
+          if (!Number.isNaN(d.getTime())) parsedDate = d;
+        }
+        if (parsedDate && !Number.isNaN(parsedDate.getTime())) {
+          updateSolicitudData.fecha_solicitada = parsedDate;
+        }
+      }
+
+      if (typeof propuestaData.hora === "string" && propuestaData.hora.trim()) {
+        updateSolicitudData.franja_horaria = propuestaData.hora.trim();
+      }
+
+      const partesDescripcion: string[] = [];
+      if (typeof propuestaData.nota === "string" && propuestaData.nota.trim()) {
+        partesDescripcion.push(propuestaData.nota.trim());
+      }
+      if (typeof propuestaData.materiales === "string" && propuestaData.materiales.trim()) {
+        partesDescripcion.push(`Materiales: ${propuestaData.materiales.trim()}`);
+      }
+      if (partesDescripcion.length > 0) {
+        updateSolicitudData.descripcion = partesDescripcion.join(" | ");
+      }
+
+      if (propuestaData.presupuesto !== undefined && propuestaData.presupuesto !== null) {
+        let monto: number | null = null;
+        if (typeof propuestaData.presupuesto === "number") {
+          monto = propuestaData.presupuesto;
+        } else if (typeof propuestaData.presupuesto === "string") {
+          let cleaned = propuestaData.presupuesto.replace(/[^\d.,]/g, "");
+          if (cleaned.includes(".") && cleaned.includes(",")) {
+            cleaned = cleaned.replace(/\./g, "").replace(",", ".");
+          } else if (/,\d{1,2}$/.test(cleaned)) {
+            cleaned = cleaned.replace(",", ".");
+          } else if (/^\d{1,3}(\.\d{3})+$/.test(cleaned)) {
+            cleaned = cleaned.replace(/\./g, "");
+          } else {
+            cleaned = cleaned.replace(/,/g, "");
+          }
+          const parsed = Number.parseFloat(cleaned);
+          if (Number.isFinite(parsed)) monto = parsed;
+        }
+        if (monto !== null && monto > 0) {
+          updateSolicitudData.monto_acordado = monto;
+        }
+      }
+
+      if (solicitud.estado_solicitud_trabajo === "PENDIENTE") {
+        updateSolicitudData.estado_solicitud_trabajo = "ACEPTADO";
+      }
+
+      if (Object.keys(updateSolicitudData).length > 0) {
+        await prisma.solicitudTrabajo.update({
+          where: { id: solicitud_id },
+          data: updateSolicitudData,
+        });
+      }
+    }
 
     let nuevoMensaje = null;
     if (respuesta_texto && respuesta_texto.trim()) {

@@ -333,7 +333,21 @@ export const initChatSocket = (io: Server) => {
             mensaje_id: nuevoMensaje.id,
           });
 
-          if (destinatarioId && !estaUsuarioConectado(destinatarioId)) {
+          const userRoom = io.sockets.adapter.rooms.get(`usuario_${destinatarioId}`);
+          const chatRoom = io.sockets.adapter.rooms.get(roomName);
+          const destinatarioEnChat = Boolean(
+            destinatarioId &&
+              userRoom &&
+              chatRoom &&
+              Array.from(userRoom).some((sid) => chatRoom.has(sid)),
+          );
+
+          if (destinatarioId && !destinatarioEnChat) {
+            io.to(`usuario_${destinatarioId}`).emit("nuevo_mensaje", {
+              ...nuevoMensaje,
+              temp_id,
+            });
+
             const vistaPrevia = contenido?.trim()
               ? contenido.trim().slice(0, 80)
               : adjunto_url
@@ -636,6 +650,16 @@ export const initChatSocket = (io: Server) => {
             sesion_id: sesion.id,
           });
 
+          if (recipientId) {
+            notificacionService
+              .notificarLlamadaEntrante(
+                recipientId,
+                solicitud_id,
+                callerData.name,
+              )
+              .catch(() => {});
+          }
+
           socket.emit("call:ringing", {
             solicitud_id,
             roomUrl: salaDaily.url,
@@ -769,34 +793,38 @@ export const initChatSocket = (io: Server) => {
           if (!solicitud_id) return;
 
           const llamada = llamadasActivas.get(solicitud_id);
+          if (!llamada) {
+            return;
+          }
+
+          // Marcar la llamada como finalizada de forma atómica antes de cualquier await
+          // para evitar mensajes duplicados cuando ambos extremos cortan al mismo tiempo.
+          llamadasActivas.delete(solicitud_id);
+          socketToSolicitudLlamada.delete(socket.id);
+          if (llamada.caller_socket_id) {
+            socketToSolicitudLlamada.delete(llamada.caller_socket_id);
+          }
+          if (llamada.recipient_socket_id) {
+            socketToSolicitudLlamada.delete(llamada.recipient_socket_id);
+          }
+
           const roomName = `solicitud_${solicitud_id}`;
 
           let duracion = duracionParam ?? 0;
-          if (!duracion && llamada) {
+          if (!duracion) {
             duracion = Math.max(
               0,
               Math.round((Date.now() - llamada.iniciado_en.getTime()) / 1000),
             );
           }
 
-          if (llamada) {
-            if (llamada.sesion_id) {
-              await prisma.sesionVideollamada
-                .update({
-                  where: { id: llamada.sesion_id },
-                  data: { hora_fin: new Date(), duracion_segundos: duracion },
-                })
-                .catch(() => {});
-            }
-
-            llamadasActivas.delete(solicitud_id);
-            socketToSolicitudLlamada.delete(socket.id);
-            if (llamada.caller_socket_id) {
-              socketToSolicitudLlamada.delete(llamada.caller_socket_id);
-            }
-            if (llamada.recipient_socket_id) {
-              socketToSolicitudLlamada.delete(llamada.recipient_socket_id);
-            }
+          if (llamada.sesion_id) {
+            await prisma.sesionVideollamada
+              .update({
+                where: { id: llamada.sesion_id },
+                data: { hora_fin: new Date(), duracion_segundos: duracion },
+              })
+              .catch(() => {});
           }
 
           io.to(roomName).emit("call:ended", {
@@ -824,15 +852,18 @@ export const initChatSocket = (io: Server) => {
               where: { id: solicitud_id },
               select: { cliente_id: true },
             });
-            endSenderId = sol?.cliente_id;
+            if (sol?.cliente_id) {
+              endSenderId = sol.cliente_id;
+            }
           }
 
           if (resumenTexto && endSenderId) {
+            const remitenteId: string = endSenderId;
             try {
               const msgFin = await prisma.mensajeChat.create({
                 data: {
                   solicitud_id,
-                  remitente_id: endSenderId,
+                  remitente_id: remitenteId,
                   contenido: resumenTexto,
                   leido: false,
                 },

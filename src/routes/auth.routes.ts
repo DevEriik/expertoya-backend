@@ -6,6 +6,7 @@ import {
     logout,
     updateProfile,
     forgotPassword,
+    verifyResetCode,
     resetPassword,
 } from "../controllers/auth.controller";
 import {
@@ -23,6 +24,7 @@ const upload = multer({
 router.post("/register", register);
 router.post("/login", login);
 router.post("/forgot-password", forgotPassword);
+router.post("/verify-reset-code", verifyResetCode);
 router.post("/reset-password", resetPassword);
 router.post("/logout", verifyToken, logout);
 router.put(
