@@ -70,6 +70,9 @@ export const buscarProfesionales = async (
         select: { id: true, nombre: true, apellido: true, foto_perfil: true },
       },
       oficios: true,
+      disponibilidades: {
+        orderBy: { dia_semana: "asc" },
+      },
       servicios_publicados: {
         where: { servicio_activo: true },
         select: { costo_estimado: true },
@@ -101,8 +104,15 @@ export const buscarProfesionales = async (
         nombre: o.nombre_oficio,
       })),
       descripcion: p.descripcion_perfil,
+      descripcion_perfil: p.descripcion_perfil,
       experiencia: p.experiencia,
       aniosExperiencia: p.experiencia,
+      horarios: (p.disponibilidades ?? []).map((d: any) => ({
+        id: d.id,
+        dia_semana: d.dia_semana,
+        hora_inicio: d.hora_inicio.toISOString().substring(11, 16),
+        hora_fin: d.hora_fin.toISOString().substring(11, 16),
+      })),
       tarifaBase,
       distanciaKm:
         distanciaKm !== null ? Number(distanciaKm.toFixed(2)) : undefined,

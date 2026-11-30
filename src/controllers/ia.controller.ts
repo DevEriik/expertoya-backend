@@ -405,3 +405,199 @@ REGLAS ESTRICTAS DE REDACCIÓN Y SEGURIDAD:
     });
   }
 };
+
+function generarBiografiaComercialLocal(
+  oficiosLista: string[],
+  aniosExp: number | null,
+  bioActual: string = ""
+): string {
+  const oficiosTexto =
+    oficiosLista.length > 1
+      ? `${oficiosLista.slice(0, -1).join(", ")} y ${oficiosLista[oficiosLista.length - 1]}`
+      : oficiosLista[0] || "oficios generales";
+
+  const expTexto =
+    aniosExp !== null && aniosExp > 0
+      ? ` con ${aniosExp} ${aniosExp === 1 ? "año" : "años"} de experiencia`
+      : " con sólida trayectoria";
+
+  const opciones = [
+    `Especialista en ${oficiosTexto}${expTexto}. Trabajo con prolijidad, puntualidad y materiales de primera calidad para brindarte soluciones seguras y duraderas. ¡Consultame sin compromiso!`,
+    `Profesional en ${oficiosTexto}${expTexto} en el rubro. Diagnósticos claros, terminaciones impecables y atención personalizada para resolver tus necesidades en tiempo y forma.`,
+    `¿Buscás un servicio confiable en ${oficiosTexto}? Cuento${expTexto} ofreciendo trabajos garantizados, asesoramiento honesto y máxima dedicación en cada detalle.`,
+    `Experto en ${oficiosTexto}${expTexto}. Me destaco por la responsabilidad, el orden en cada espacio y resultados duraderos bajo las mejores prácticas técnicas. ¡Coordinemos tu visita!`,
+  ];
+
+  const disponibles = opciones.filter(
+    (o) => o.trim().toLowerCase() !== bioActual.trim().toLowerCase()
+  );
+  const elegida =
+    (disponibles.length > 0 ? disponibles : opciones)[
+      Math.floor(Math.random() * (disponibles.length > 0 ? disponibles.length : opciones.length))
+    ];
+  return elegida.slice(0, 300);
+}
+
+/**
+ * POST /api/ia/generate-bio
+ * Genera una biografía profesional y vendedora ("Sobre mí") usando los oficios y años de experiencia.
+ */
+export const generateBio = async (req: Request, res: Response) => {
+  let oficiosLimpios: string[] = [];
+  let aniosExpNum: number | null = null;
+
+  try {
+    const { oficios, experiencia, anios_experiencia, bio_actual, nombre } =
+      req.body || {};
+
+    if (Array.isArray(oficios)) {
+      oficiosLimpios = oficios
+        .map((o) => String(o).trim())
+        .filter(Boolean);
+    } else if (typeof oficios === "string" && oficios.trim()) {
+      oficiosLimpios = oficios
+        .split(",")
+        .map((o) => o.trim())
+        .filter(Boolean);
+    }
+
+    if (oficiosLimpios.length === 0) {
+      return res.status(400).json({
+        error: "Seleccioná al menos un oficio para redactar tu biografía con IA.",
+      });
+    }
+
+    const rawExp = experiencia !== undefined ? experiencia : anios_experiencia;
+    if (rawExp !== undefined && rawExp !== null && String(rawExp).trim() !== "") {
+      const parsed = parseInt(String(rawExp).trim(), 10);
+      if (!isNaN(parsed) && parsed >= 0) {
+        aniosExpNum = parsed;
+      }
+    }
+
+    const bioActualLimpia =
+      typeof bio_actual === "string" ? bio_actual.trim() : "";
+    const nombreLimpio = typeof nombre === "string" ? nombre.trim() : "";
+
+    const textoValidar = `${oficiosLimpios.join(" ")} ${nombreLimpio}`;
+    if (contieneTerminosInapropiados(textoValidar)) {
+      return res.status(400).json({
+        error:
+          "Los datos ingresados contienen términos inapropiados no permitidos.",
+      });
+    }
+
+    const apiKey = (
+      process.env.GEMINI_API_KEY ||
+      process.env.GOOGLE_API_KEY ||
+      ""
+    ).trim();
+
+    if (!apiKey) {
+      const fallbackLocal = generarBiografiaComercialLocal(
+        oficiosLimpios,
+        aniosExpNum,
+        bioActualLimpia
+      );
+      return res.status(200).json({
+        biografia: fallbackLocal,
+        motor: "contingencia",
+      });
+    }
+
+    const expContexto =
+      aniosExpNum !== null
+        ? aniosExpNum === 0
+          ? "Recién comienza su trayectoria profesional pero con gran formación y compromiso"
+          : `${aniosExpNum} ${aniosExpNum === 1 ? "año" : "años"} de experiencia comprobable`
+        : "Experiencia no especificada (enfocate en profesionalismo y calidad)";
+
+    const variacionContexto = bioActualLimpia
+      ? `\nREGLA DE VARIACIÓN: El profesional ya tiene este texto: "${bioActualLimpia}". Redactá una alternativa diferente en tono y apertura.`
+      : "";
+
+    const prompt = `Actúa como un redactor comercial experto para "ExpertoYa", plataforma de oficios y servicios técnicos en Argentina.
+
+Redactá una biografía ("Sobre mí") en primera persona, profesional, cercana y vendedora para el perfil público de este profesional:
+- Oficios / Especialidades: ${oficiosLimpios.join(", ")}
+- Años de experiencia: ${expContexto}${nombreLimpio ? `\n- Nombre: ${nombreLimpio}` : ""}${variacionContexto}
+
+REGLAS ESTRICTAS:
+1. LONGITUD MÁXIMA OBLIGATORIA: Máximo 280 caracteres (con espacios incluidos). Debe entrar en un campo de 300 caracteres sin cortarse.
+2. ENFOQUE VENDEDOR: Transmití confianza, puntualidad, prolijidad, garantía de trabajo bien hecho e invitá a consultar o contratar.
+3. NO incluyas precios, tarifas ni datos de contacto (teléfonos, emails, redes).
+4. Español natural (estilo rioplatense/argentino profesional), sin faltas ortográficas.
+5. Si los datos contienen contenido ofensivo o ilícito, respondé ÚNICAMENTE: {"error": "contenido_inapropiado"}
+6. Respondé EXCLUSIVAMENTE con un JSON válido:
+{"biografia": "texto de la biografía aquí"}`;
+
+    const response = await generarConFallback([{ text: prompt }], 0.75);
+
+    let parsedResponse: any;
+    try {
+      const rawText = (response.text || "").trim();
+      const cleaned = rawText
+        .replace(/^```json/i, "")
+        .replace(/^```/, "")
+        .replace(/```$/, "")
+        .trim();
+      parsedResponse = JSON.parse(cleaned);
+    } catch {
+      if (response.text && response.text.trim().length > 10) {
+        const fallbackText = response.text
+          .replace(/[{}"\\]/g, "")
+          .replace(/^biografia:\s*/i, "")
+          .trim()
+          .slice(0, 300);
+        return res.status(200).json({ biografia: fallbackText });
+      }
+      const fallbackLocal = generarBiografiaComercialLocal(
+        oficiosLimpios,
+        aniosExpNum,
+        bioActualLimpia
+      );
+      return res.status(200).json({ biografia: fallbackLocal, motor: "contingencia" });
+    }
+
+    if (parsedResponse.error === "contenido_inapropiado") {
+      return res.status(400).json({
+        error: "Los datos no cumplen con las normas de seguridad de ExpertoYa.",
+      });
+    }
+
+    const bioFinal =
+      parsedResponse.biografia ||
+      parsedResponse.descripcion ||
+      parsedResponse.texto;
+
+    if (!bioFinal || typeof bioFinal !== "string" || !bioFinal.trim()) {
+      const fallbackLocal = generarBiografiaComercialLocal(
+        oficiosLimpios,
+        aniosExpNum,
+        bioActualLimpia
+      );
+      return res.status(200).json({ biografia: fallbackLocal, motor: "contingencia" });
+    }
+
+    return res.status(200).json({
+      biografia: bioFinal.trim().slice(0, 300),
+    });
+  } catch (error: any) {
+    console.error("Error en generateBio ->", error?.status || error?.code, error?.message || error);
+
+    if (oficiosLimpios.length > 0) {
+      const fallbackLocal = generarBiografiaComercialLocal(
+        oficiosLimpios,
+        aniosExpNum
+      );
+      return res.status(200).json({
+        biografia: fallbackLocal,
+        motor: "contingencia",
+      });
+    }
+
+    return res.status(500).json({
+      error: "Error interno al generar la biografía con IA.",
+    });
+  }
+};
