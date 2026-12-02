@@ -38,7 +38,48 @@ export const buscarProfesionales = async (
     ];
   }
   if (direccion && !tieneCoords) {
-    where.ubicacion_geografica = { contains: direccion, mode: "insensitive" };
+    const rawDireccion = direccion.trim();
+    const normalized = rawDireccion
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+
+    const knownCities: { pattern: RegExp; variants: string[] }[] = [
+      { pattern: /neuquen/, variants: ["Neuquén", "Neuquen"] },
+      { pattern: /plottier/, variants: ["Plottier"] },
+      { pattern: /cipolletti/, variants: ["Cipolletti"] },
+      { pattern: /centenario/, variants: ["Centenario"] },
+      { pattern: /senillosa/, variants: ["Senillosa"] },
+      { pattern: /\ballen\b/, variants: ["Allen"] },
+      { pattern: /roca/, variants: ["General Roca", "Roca"] },
+      { pattern: /fernandez oro/, variants: ["Fernández Oro", "Fernandez Oro"] },
+      { pattern: /cinco saltos/, variants: ["Cinco Saltos"] },
+    ];
+
+    const matchedVariants = knownCities
+      .filter((c) => c.pattern.test(normalized))
+      .flatMap((c) => c.variants);
+
+    const searchTokens =
+      matchedVariants.length > 0
+        ? matchedVariants
+        : [
+            rawDireccion,
+            ...rawDireccion
+              .split(",")
+              .map((part) => part.trim())
+              .filter((part) => part.length >= 3),
+          ];
+
+    const uniqueTokens = Array.from(new Set(searchTokens));
+    where.AND = [
+      ...(where.AND || []),
+      {
+        OR: uniqueTokens.map((token) => ({
+          ubicacion_geografica: { contains: token, mode: "insensitive" },
+        })),
+      },
+    ];
   }
   if (profesion) {
     const idNum = Number(profesion);
@@ -116,6 +157,8 @@ export const buscarProfesionales = async (
       tarifaBase,
       distanciaKm:
         distanciaKm !== null ? Number(distanciaKm.toFixed(2)) : undefined,
+      latitud: p.latitud ?? undefined,
+      longitud: p.longitud ?? undefined,
     };
   });
 

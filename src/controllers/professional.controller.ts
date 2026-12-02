@@ -386,7 +386,7 @@ export const submitOnboarding = async (
       return;
     }
 
-    const { cuit, oficios_ids } = req.body;
+    const { cuit, oficios_ids, domicilio, latitud, longitud, ubicacion_geografica } = req.body;
     const files = req.files as { [fieldname: string]: Express.Multer.File[] };
 
     console.log(`[Onboarding] Usuario: ${userId}`);
@@ -401,6 +401,25 @@ export const submitOnboarding = async (
     const dataToUpdate: any = {};
 
     if (cuit) dataToUpdate.cuit = cuit;
+    if (latitud !== undefined && latitud !== null && String(latitud).trim() !== "") {
+      const latNum = Number(latitud);
+      if (!isNaN(latNum)) dataToUpdate.latitud = latNum;
+    }
+    if (longitud !== undefined && longitud !== null && String(longitud).trim() !== "") {
+      const lngNum = Number(longitud);
+      if (!isNaN(lngNum)) dataToUpdate.longitud = lngNum;
+    }
+    if (typeof ubicacion_geografica === "string" && ubicacion_geografica.trim()) {
+      dataToUpdate.ubicacion_geografica = ubicacion_geografica.trim();
+    } else if (typeof domicilio === "string" && domicilio.trim()) {
+      const existing = await prisma.profesional.findUnique({
+        where: { id: userId },
+        select: { ubicacion_geografica: true },
+      });
+      if (!existing?.ubicacion_geografica) {
+        dataToUpdate.ubicacion_geografica = domicilio.trim();
+      }
+    }
 
     if (files?.dni_frente?.[0])
       dataToUpdate.dni_frente = await subirArchivo(files.dni_frente[0]);
