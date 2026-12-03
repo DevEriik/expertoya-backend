@@ -641,23 +641,37 @@ export const initChatSocket = (io: Server) => {
           socketToSolicitudLlamada.set(socket.id, solicitud_id);
 
           const roomName = `solicitud_${solicitud_id}`;
-
-          socket.to(roomName).emit("call:invite", {
+          const invitePayload = {
             solicitud_id,
             roomUrl: salaDaily.url,
             roomName: salaDaily.name,
             caller: callerData,
             sesion_id: sesion.id,
-          });
+          };
+
+          socket.to(roomName).emit("call:invite", invitePayload);
 
           if (recipientId) {
+            // También emitir a la sala personal del usuario para que reciba la llamada aunque no esté en el chat
+            io.to(`usuario_${recipientId}`).emit("call:invite", invitePayload);
+
             notificacionService
               .notificarLlamadaEntrante(
                 recipientId,
                 solicitud_id,
                 callerData.name,
+                {
+                  roomUrl: salaDaily.url,
+                  callerAvatar: callerData.avatar,
+                  sesionId: sesion.id,
+                },
               )
-              .catch(() => {});
+              .catch((error: any) =>
+                console.error(
+                  "[Socket] Error enviando push de videollamada entrante:",
+                  error?.message || error,
+                ),
+              );
           }
 
           socket.emit("call:ringing", {

@@ -3,6 +3,7 @@ import multer from "multer";
 import {
   analizarProblemaVisual,
   generateDescription,
+  generateBio,
 } from "../controllers/ia.controller";
 
 const router = Router();
@@ -33,5 +34,6 @@ const uploadMiddleware = (req: Request, res: Response, next: NextFunction) => {
 
 router.post("/diagnostico-visual", uploadMiddleware, analizarProblemaVisual);
 router.post("/generate-description", generateDescription);
+router.post("/generate-bio", generateBio);
 
 export default router;

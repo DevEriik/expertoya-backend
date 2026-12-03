@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { prisma } from "../config/prisma";
@@ -8,6 +9,30 @@ import {
   sendPasswordResetEmail,
 } from "../services/email.service";
 import { subirArchivo } from "../services/storage.service";
+
+const validatePasswordStrength = (password: string): string | null => {
+  if (password.length < 8) {
+    return "La contraseña debe tener al menos 8 caracteres.";
+  }
+  if (!/[A-Z]/.test(password)) {
+    return "La contraseña debe contener al menos una letra mayúscula.";
+  }
+  if (!/\d/.test(password)) {
+    return "La contraseña debe contener al menos un número.";
+  }
+  return null;
+};
+
+const getJwtSecret = (): string =>
+  process.env.JWT_SECRET || "expertoya_clave_secreta_jwt_2026";
+
+const buildResetOtpToken = (userId: string, code: string): string => {
+  const hmac = crypto
+    .createHmac("sha256", getJwtSecret())
+    .update(`${userId}:${code}`)
+    .digest("hex");
+  return `OTP_RESET:${hmac}`;
+};
 
 const esMayorDeEdad = (fechaNacimientotxt: string): boolean => {
   const fechaNac = new Date(fechaNacimientotxt);
@@ -48,6 +73,12 @@ export const register = async (req: Request, res: Response): Promise<void> => {
       res.status(400).json({
         error: "El formato del correo electrónico ingresado no es válido.",
       });
+      return;
+    }
+
+    const passwordError = validatePasswordStrength(password);
+    if (passwordError) {
+      res.status(400).json({ error: passwordError });
       return;
     }
 
@@ -195,9 +226,22 @@ export const logout = async (
 ): Promise<void> => {
   try {
     const token = req.headers.authorization?.split(" ")[1];
+    const pushToken =
+      typeof req.body?.pushToken === "string" ? req.body.pushToken.trim() : "";
 
     if (token) {
       await prisma.sesion.deleteMany({ where: { token } });
+    }
+
+    if (pushToken) {
+      await prisma.dispositivoPush
+        .deleteMany({
+          where: {
+            token: pushToken,
+            ...(req.user?.userId ? { userId: req.user.userId } : {}),
+          },
+        })
+        .catch(() => {});
     }
 
     res.json({ mensaje: "Sesión cerrada correctamente" });
@@ -280,13 +324,32 @@ export const forgotPassword = async (
       return;
     }
 
-    const secret =
-      process.env.JWT_SECRET || "expertoya_clave_secreta_jwt_2026";
+    const secret = getJwtSecret();
     const resetToken = jwt.sign(
       { userId: usuario.id, email: usuario.email, type: "password_reset" },
       secret,
       { expiresIn: "1h" },
     );
+
+    const resetCode = crypto.randomInt(100000, 1000000).toString();
+    const otpToken = buildResetOtpToken(usuario.id, resetCode);
+    const otpExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+    await prisma.sesion.deleteMany({
+      where: {
+        usuario_id: usuario.id,
+        plataforma: "PASSWORD_RESET_OTP",
+      },
+    });
+
+    await prisma.sesion.create({
+      data: {
+        usuario_id: usuario.id,
+        token: otpToken,
+        plataforma: "PASSWORD_RESET_OTP",
+        expiresAt: otpExpiresAt,
+      },
+    });
 
     const frontendUrl =
       process.env.FRONTEND_URL || "http://localhost:5173";
@@ -297,12 +360,12 @@ export const forgotPassword = async (
       usuario.nombre,
       resetToken,
       resetUrl,
+      resetCode,
     );
 
     res.status(200).json({
       mensaje:
-        "Se ha enviado un correo con las instrucciones para restablecer tu contraseña.",
-      token: resetToken,
+        "Te enviamos un código de 6 dígitos a tu correo electrónico para restablecer tu contraseña.",
     });
   } catch (error: any) {
     console.error("Error en forgotPassword:", error);
@@ -313,51 +376,159 @@ export const forgotPassword = async (
   }
 };
 
-export const resetPassword = async (
+export const verifyResetCode = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
   try {
-    const { token, password } = req.body;
+    const { email, code } = req.body;
 
-    if (!token || !password) {
+    if (!email || !code) {
       res.status(400).json({
-        error: "El token de seguridad y la nueva contraseña son obligatorios.",
+        error: "El correo electrónico y el código de 6 dígitos son obligatorios.",
       });
       return;
     }
 
-    if (password.length < 8) {
-      res.status(400).json({
-        error: "La contraseña debe tener al menos 8 caracteres.",
-      });
-      return;
-    }
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanCode = String(code).trim();
 
-    const secret =
-      process.env.JWT_SECRET || "expertoya_clave_secreta_jwt_2026";
-
-    let decoded: any;
-    try {
-      decoded = jwt.verify(token, secret);
-    } catch (jwtErr: any) {
+    if (!/^\d{6}$/.test(cleanCode)) {
       res.status(400).json({
-        error:
-          "El token de recuperación es inválido o ha expirado. Por favor solicita uno nuevo.",
-      });
-      return;
-    }
-
-    if (decoded.type !== "password_reset" || !decoded.userId) {
-      res.status(400).json({
-        error: "El token proporcionado no es válido para restablecer contraseña.",
+        error: "El código debe ser numérico de 6 dígitos.",
       });
       return;
     }
 
     const usuario = await prisma.usuario.findUnique({
-      where: { id: decoded.userId },
+      where: { email: cleanEmail },
     });
+
+    if (!usuario) {
+      res.status(400).json({
+        error: "El código de verificación es incorrecto o ha expirado.",
+      });
+      return;
+    }
+
+    const expectedToken = buildResetOtpToken(usuario.id, cleanCode);
+    const otpSession = await prisma.sesion.findFirst({
+      where: {
+        usuario_id: usuario.id,
+        plataforma: "PASSWORD_RESET_OTP",
+        token: expectedToken,
+        expiresAt: { gt: new Date() },
+      },
+    });
+
+    if (!otpSession) {
+      res.status(400).json({
+        error: "El código de verificación es incorrecto o ha expirado. Solicitá uno nuevo.",
+      });
+      return;
+    }
+
+    res.status(200).json({
+      valido: true,
+      mensaje: "Código verificado correctamente.",
+    });
+  } catch (error: any) {
+    console.error("Error en verifyResetCode:", error);
+    res.status(500).json({
+      error: "Error interno al verificar el código.",
+      detalle: error.message || error,
+    });
+  }
+};
+
+export const resetPassword = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { token, email, code, password } = req.body;
+
+    if (!password || (!token && (!email || !code))) {
+      res.status(400).json({
+        error: "El código de verificación y la nueva contraseña son obligatorios.",
+      });
+      return;
+    }
+
+    const passwordError = validatePasswordStrength(String(password));
+    if (passwordError) {
+      res.status(400).json({ error: passwordError });
+      return;
+    }
+
+    let userId: string | null = null;
+
+    if (email && code) {
+      const cleanEmail = String(email).trim().toLowerCase();
+      const cleanCode = String(code).trim();
+
+      if (!/^\d{6}$/.test(cleanCode)) {
+        res.status(400).json({
+          error: "El código debe ser numérico de 6 dígitos.",
+        });
+        return;
+      }
+
+      const usuarioByEmail = await prisma.usuario.findUnique({
+        where: { email: cleanEmail },
+      });
+
+      if (!usuarioByEmail) {
+        res.status(400).json({
+          error: "El código de verificación es incorrecto o ha expirado. Solicitá uno nuevo.",
+        });
+        return;
+      }
+
+      const expectedToken = buildResetOtpToken(usuarioByEmail.id, cleanCode);
+      const otpSession = await prisma.sesion.findFirst({
+        where: {
+          usuario_id: usuarioByEmail.id,
+          plataforma: "PASSWORD_RESET_OTP",
+          token: expectedToken,
+          expiresAt: { gt: new Date() },
+        },
+      });
+
+      if (!otpSession) {
+        res.status(400).json({
+          error: "El código de verificación es incorrecto o ha expirado. Solicitá uno nuevo.",
+        });
+        return;
+      }
+
+      userId = usuarioByEmail.id;
+    } else if (token) {
+      const secret = getJwtSecret();
+      let decoded: any;
+      try {
+        decoded = jwt.verify(token, secret);
+      } catch (jwtErr: any) {
+        res.status(400).json({
+          error:
+            "El token de recuperación es inválido o ha expirado. Por favor solicita uno nuevo.",
+        });
+        return;
+      }
+
+      if (decoded.type !== "password_reset" || !decoded.userId) {
+        res.status(400).json({
+          error: "El token proporcionado no es válido para restablecer contraseña.",
+        });
+        return;
+      }
+
+      userId = decoded.userId;
+    }
+
+    const usuario = userId
+      ? await prisma.usuario.findUnique({ where: { id: userId } })
+      : null;
 
     if (!usuario) {
       res.status(404).json({
@@ -373,7 +544,7 @@ export const resetPassword = async (
       data: { password_hash },
     });
 
-    // Invalida las sesiones existentes del usuario por seguridad
+    // Invalida las sesiones existentes (y códigos OTP) del usuario por seguridad
     await prisma.sesion.deleteMany({
       where: { usuario_id: usuario.id },
     });

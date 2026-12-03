@@ -700,6 +700,8 @@ export class PaymentService {
           type: "payment",
           solicitudId: existingPago.solicitud_id,
           pagoId: existingPago.id,
+          ruta: `/pagos/${existingPago.solicitud_id}`,
+          critica: true,
         },
       );
       this.emailService.sendCustomEmail({
@@ -973,7 +975,7 @@ export class PaymentService {
         solicitud.servicio.profesional.id,
         "Cliente ha confirmado!",
         `El cliente ha confirmado la finalización de la solicitud '${solicitud.servicio.titulo_servicio}'.`,
-        { type: "confirmation", solicitudId: solicitud.id, role: "client" },
+        { type: "confirmation", solicitudId: solicitud.id, role: "client", ruta: `/pagos/${solicitud.id}` },
       );
     } else if (isProfessional && !solicitud.confirmado_profesional_en) {
       updatedSolicitud = await this.prismaClient.solicitudTrabajo.update({
@@ -991,6 +993,7 @@ export class PaymentService {
           type: "confirmation",
           solicitudId: solicitud.id,
           role: "professional",
+          ruta: `/pagos/${solicitud.id}`,
         },
       );
     } else {
@@ -1239,6 +1242,8 @@ export class PaymentService {
             type: "payment_liberated",
             solicitudId: solicitud.id,
             pagoId: pagoActivo.id,
+            ruta: `/pagos/${solicitud.id}`,
+            critica: true,
           },
         );
         this.emailService.sendCustomEmail({
@@ -1257,6 +1262,8 @@ export class PaymentService {
             type: "payment_received",
             solicitudId: solicitud.id,
             pagoId: pagoActivo.id,
+            ruta: `/pagos/${solicitud.id}`,
+            critica: true,
           },
         );
         this.emailService.sendCustomEmail({
@@ -1507,6 +1514,8 @@ export class PaymentService {
             type: "payment_refunded",
             solicitudId: pago.solicitud_id,
             pagoId: pago.id,
+            ruta: `/pagos/${pago.solicitud_id}`,
+            critica: true,
           },
         );
         this.emailService.sendCustomEmail({

@@ -6,6 +6,7 @@ import {
   submitOnboarding,
   getOficios,
   getPublicProfessionals,
+  getPublicProfessionalById,
   getAvailability,
   updateAvailability,
   getMyServices,
@@ -25,6 +26,7 @@ router.get("/public", getPublicProfessionals);
 router.get("/buscar", buscarProfesionales);
 router.get("/public/:id/services", getPublicServicesByProfessionalId);
 router.get("/public/:id/reviews", obtenerResenasProfesional);
+router.get("/public/:id", getPublicProfessionalById);
 router.get("/:id/reviews", obtenerResenasProfesional);
 
 const storage = multer.memoryStorage();

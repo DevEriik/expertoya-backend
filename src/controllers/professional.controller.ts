@@ -147,12 +147,16 @@ export const updateProfile = async (
       anios_experiencia,
     } = req.body;
 
-    let parsedExperiencia: number | undefined = undefined;
+    let parsedExperiencia: number | null | undefined = undefined;
     const rawExp = experiencia !== undefined ? experiencia : anios_experiencia;
-    if (rawExp !== undefined && rawExp !== null && String(rawExp).trim() !== "") {
-      const num = parseInt(String(rawExp).trim(), 10);
-      if (!isNaN(num)) {
-        parsedExperiencia = num;
+    if (rawExp !== undefined) {
+      if (rawExp === null || String(rawExp).trim() === "") {
+        parsedExperiencia = null;
+      } else {
+        const num = parseInt(String(rawExp).trim(), 10);
+        if (!isNaN(num) && num >= 0) {
+          parsedExperiencia = num;
+        }
       }
     }
 
@@ -382,7 +386,7 @@ export const submitOnboarding = async (
       return;
     }
 
-    const { cuit, oficios_ids } = req.body;
+    const { cuit, oficios_ids, domicilio, latitud, longitud, ubicacion_geografica } = req.body;
     const files = req.files as { [fieldname: string]: Express.Multer.File[] };
 
     console.log(`[Onboarding] Usuario: ${userId}`);
@@ -397,6 +401,25 @@ export const submitOnboarding = async (
     const dataToUpdate: any = {};
 
     if (cuit) dataToUpdate.cuit = cuit;
+    if (latitud !== undefined && latitud !== null && String(latitud).trim() !== "") {
+      const latNum = Number(latitud);
+      if (!isNaN(latNum)) dataToUpdate.latitud = latNum;
+    }
+    if (longitud !== undefined && longitud !== null && String(longitud).trim() !== "") {
+      const lngNum = Number(longitud);
+      if (!isNaN(lngNum)) dataToUpdate.longitud = lngNum;
+    }
+    if (typeof ubicacion_geografica === "string" && ubicacion_geografica.trim()) {
+      dataToUpdate.ubicacion_geografica = ubicacion_geografica.trim();
+    } else if (typeof domicilio === "string" && domicilio.trim()) {
+      const existing = await prisma.profesional.findUnique({
+        where: { id: userId },
+        select: { ubicacion_geografica: true },
+      });
+      if (!existing?.ubicacion_geografica) {
+        dataToUpdate.ubicacion_geografica = domicilio.trim();
+      }
+    }
 
     if (files?.dni_frente?.[0])
       dataToUpdate.dni_frente = await subirArchivo(files.dni_frente[0]);
@@ -589,6 +612,9 @@ export const getPublicProfessionals = async (
       },
       include: {
         oficios: true,
+        disponibilidades: {
+          orderBy: { dia_semana: "asc" },
+        },
         usuario: {
           select: {
             id: true,
@@ -601,12 +627,89 @@ export const getPublicProfessionals = async (
       orderBy: { calificacionPromedio: "desc" },
     });
 
-    res.status(200).json(profesionales);
+    const formatted = profesionales.map((p) => {
+      const horarios = (p.disponibilidades || []).map((d) => ({
+        id: d.id,
+        dia_semana: d.dia_semana,
+        hora_inicio: d.hora_inicio.toISOString().substring(11, 16),
+        hora_fin: d.hora_fin.toISOString().substring(11, 16),
+      }));
+
+      return {
+        ...p,
+        calificacion_promedio: p.calificacionPromedio ?? 0,
+        anios_experiencia: p.experiencia ?? null,
+        horarios,
+        disponibilidades: horarios,
+      };
+    });
+
+    res.status(200).json(formatted);
   } catch (error: any) {
     console.error("Error al obtener profesionales públicos:", error);
     res
       .status(500)
       .json({ error: "Error interno al obtener profesionales públicos" });
+  }
+};
+
+export const getPublicProfessionalById = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { id } = req.params;
+    if (!id) {
+      res.status(400).json({ error: "ID de profesional requerido" });
+      return;
+    }
+
+    const p = await prisma.profesional.findFirst({
+      where: {
+        id,
+        estado_validado: true,
+        estado_auditoria: "APROBADO",
+      },
+      include: {
+        oficios: true,
+        disponibilidades: {
+          orderBy: { dia_semana: "asc" },
+        },
+        usuario: {
+          select: {
+            id: true,
+            nombre: true,
+            apellido: true,
+            foto_perfil: true,
+          },
+        },
+      },
+    });
+
+    if (!p) {
+      res.status(404).json({ error: "Profesional no encontrado" });
+      return;
+    }
+
+    const horarios = (p.disponibilidades || []).map((d) => ({
+      id: d.id,
+      dia_semana: d.dia_semana,
+      hora_inicio: d.hora_inicio.toISOString().substring(11, 16),
+      hora_fin: d.hora_fin.toISOString().substring(11, 16),
+    }));
+
+    res.status(200).json({
+      ...p,
+      calificacion_promedio: p.calificacionPromedio ?? 0,
+      anios_experiencia: p.experiencia ?? null,
+      horarios,
+      disponibilidades: horarios,
+    });
+  } catch (error: any) {
+    console.error("Error al obtener perfil público del profesional:", error);
+    res
+      .status(500)
+      .json({ error: "Error interno al obtener el perfil del profesional" });
   }
 };
 

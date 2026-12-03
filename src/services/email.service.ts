@@ -548,13 +548,16 @@ class EmailService {
     nombre: string,
     resetToken: string,
     resetUrl: string,
+    resetCode?: string,
   ): Promise<void> {
     if (!this.hasCredentials()) {
       console.log(
-        `[Email Service Simulado] Correo de recuperación de contraseña para: ${to} (${nombre}) - Token: ${resetToken} - URL: ${resetUrl}`,
+        `[Email Service Simulado] Correo de recuperación de contraseña para: ${to} (${nombre}) - Código: ${resetCode || "N/A"} - Token: ${resetToken} - URL: ${resetUrl}`,
       );
       return;
     }
+
+    const codeDisplay = resetCode || resetToken;
 
     const html = this.getBaseTemplate({
       badgeText: "🔐 Seguridad de tu Cuenta",
@@ -567,44 +570,50 @@ class EmailService {
           Hemos recibido una solicitud para restablecer la contraseña asociada a tu cuenta de <strong>ExpertoYa!</strong>.
         </p>
 
-        <p style="color: #475569; font-size: 15px; line-height: 1.6; margin: 0 0 24px 0;">
-          Para establecer una nueva clave de acceso, por favor haz clic en el botón de abajo:
-        </p>
-
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 14px; padding: 20px; margin: 20px 0; text-align: center;">
           <tr>
             <td align="center">
-              <p style="margin: 0 0 8px 0; color: #64748b; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">
-                Código / Token de Seguridad para App Móvil
+              <p style="margin: 0 0 10px 0; color: #64748b; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">
+                Código de Verificación para la App Móvil
               </p>
-              <div style="margin: 0; padding: 10px 14px; background-color: #ffffff; border-radius: 8px; border: 1px solid #e2e8f0; display: inline-block; max-width: 100%;">
-                <code style="color: #283593; font-size: 13px; font-weight: 700; word-break: break-all; letter-spacing: 0.5px;">
-                  ${resetToken}
-                </code>
+              <div style="margin: 0; padding: 14px 24px; background-color: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; display: inline-block;">
+                <span style="color: #283593; font-size: 30px; font-weight: 800; letter-spacing: 8px; font-family: monospace;">
+                  ${codeDisplay}
+                </span>
               </div>
-              <p style="margin: 10px 0 0 0; color: #94a3b8; font-size: 12px;">
-                Si estás usando la aplicación móvil, puedes copiar este código en la pantalla de recuperación.
+              <p style="margin: 12px 0 0 0; color: #64748b; font-size: 12px; line-height: 1.5;">
+                Ingresá este código de 6 dígitos directamente en la aplicación móvil para elegir tu nueva contraseña. Expira en <strong>15 minutos</strong>.
               </p>
             </td>
           </tr>
         </table>
 
-        <p style="color: #64748b; font-size: 13px; line-height: 1.5; margin: 20px 0 0 0;">
-          Por razones de seguridad, este enlace y token tienen una validez de <strong>1 hora</strong>. Si no solicitaste este cambio, puedes ignorar este mensaje; tu contraseña actual continuará siendo segura.
+        <p style="color: #475569; font-size: 14px; line-height: 1.6; margin: 0 0 12px 0;">
+          Si estás navegando desde la versión web, también podés hacer clic en el botón de abajo (válido por 1 hora):
+        </p>
+
+        <p style="color: #64748b; font-size: 13px; line-height: 1.5; margin: 16px 0 0 0;">
+          Si no solicitaste este cambio, puedes ignorar este mensaje; tu contraseña actual continuará siendo segura.
         </p>
       `,
-      ctaText: "Restablecer mi Contraseña",
+      ctaText: "Restablecer en la Web",
       ctaUrl: resetUrl,
       extraNote:
-        "Si tienes problemas con el botón, copia y pega el enlace o introduce el código directamente en la app.",
+        "Desde la app móvil no necesitas abrir el enlace: simplemente ingresá el código de 6 dígitos.",
     });
 
     try {
       await this.transporter.sendMail({
         from: `"ExpertoYa!" <${process.env.GMAIL_USER}>`,
         to,
-        subject: "Recuperación de contraseña - ExpertoYa! 🔐",
-        text: `Hola ${nombre}!\n\nHemos recibido una solicitud para restablecer tu contraseña en ExpertoYa.\n\nPuedes restablecerla ingresando a este enlace:\n${resetUrl}\n\nO utilizando el token de seguridad en la aplicación:\n${resetToken}\n\nEste enlace expira en 1 hora. Si no realizaste la solicitud, ignora este mensaje.\n\nEquipo de ExpertoYa! © ${new Date().getFullYear()}`,
+        subject: resetCode
+          ? `Tu código de recuperación de ExpertoYa: ${resetCode} 🔐`
+          : "Recuperación de contraseña - ExpertoYa! 🔐",
+        text: `Hola ${nombre}!\n\nHemos recibido una solicitud para restablecer tu contraseña en ExpertoYa.\n\n${
+          resetCode
+            ? `Tu código de verificación de 6 dígitos para la app móvil es:\n${resetCode}\n(Válido por 15 minutos)\n\n`
+            : ""
+        }Si estás en la web, puedes restablecerla ingresando a este enlace (válido por 1 hora):\n${resetUrl}\n\nSi no realizaste la solicitud, ignora este mensaje.\n\nEquipo de ExpertoYa! © ${new Date().getFullYear()}`,
         html,
       });
       console.log(
@@ -899,7 +908,15 @@ export const sendPasswordResetEmail = (
   nombre: string,
   resetToken: string,
   resetUrl: string,
-) => emailService.sendPasswordResetEmail(to, nombre, resetToken, resetUrl);
+  resetCode?: string,
+) =>
+  emailService.sendPasswordResetEmail(
+    to,
+    nombre,
+    resetToken,
+    resetUrl,
+    resetCode,
+  );
 export const sendMatriculaSubmittedEmail = (
   to: string,
   nombre: string,

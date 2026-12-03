@@ -6,7 +6,9 @@ function getAIClient(): GoogleGenAI {
   if (!aiInstance) {
     const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
     if (!apiKey) {
-      throw new Error("GEMINI_API_KEY no está configurada en las variables de entorno del servidor.");
+      throw new Error(
+        "GEMINI_API_KEY no está configurada en las variables de entorno del servidor.",
+      );
     }
     aiInstance = new GoogleGenAI({ apiKey });
   }
@@ -16,7 +18,7 @@ function getAIClient(): GoogleGenAI {
 const MODELOS: string[] = (
   process.env.GEMINI_MODELS ??
   process.env.GEMINI_MODEL ??
-  "gemini-2.5-flash,gemini-2.0-flash,gemini-1.5-flash,gemini-3.5-flash,gemini-3.1-flash-lite"
+  "gemini-2.5-flash-lite,gemini-2.5-flash"
 )
   .split(",")
   .map((m) => m.trim())
@@ -24,32 +26,61 @@ const MODELOS: string[] = (
 
 const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function generarConFallback(partsToSend: any[], temperature: number = 0.3) {
+function conTimeout<T>(
+  promesa: Promise<T>,
+  ms: number,
+  mensaje: string,
+): Promise<T> {
+  let timer: NodeJS.Timeout;
+  const timeoutPromesa = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err: any = new Error(mensaje);
+      err.code = "ETIMEDOUT";
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promesa, timeoutPromesa]).finally(() =>
+    clearTimeout(timer),
+  );
+}
+
+async function generarConFallback(
+  partsToSend: any[],
+  temperature: number = 0.3,
+  timeoutPorIntentoMs: number = 8000,
+  maxIntentosPorModelo: number = 2,
+) {
   let ultimoError: any = null;
   const ai = getAIClient();
 
   for (const model of MODELOS) {
-    for (let intento = 1; intento <= 2; intento++) {
+    for (let intento = 1; intento <= maxIntentosPorModelo; intento++) {
       try {
         console.log(
           `Enviando consulta a Gemini (${model}), intento ${intento}...`,
         );
-        return await ai.models.generateContent({
-          model,
-          contents: [{ role: "user", parts: partsToSend }],
-          config: { responseMimeType: "application/json", temperature },
-        });
+        return await conTimeout(
+          ai.models.generateContent({
+            model,
+            contents: [{ role: "user", parts: partsToSend }],
+            config: { responseMimeType: "application/json", temperature },
+          }),
+          timeoutPorIntentoMs,
+          `Timeout de ${timeoutPorIntentoMs}ms en modelo ${model}`,
+        );
       } catch (e: any) {
         ultimoError = e;
         const status = e?.status ?? e?.code;
-        console.error(`Error Gemini (${model}) -> status: ${status}`);
+        console.error(
+          `Error Gemini (${model}) -> status: ${status} | ${e?.message}`,
+        );
 
-        if (status === 404 || status === 429) break;
+        if (status === 404 || status === 429 || status === "ETIMEDOUT") break;
         if (status === 503 || status === 500) {
-          if (intento < 2) await dormir(1500);
+          if (intento < maxIntentosPorModelo) await dormir(800);
           continue;
         }
-        throw e;
+        break;
       }
     }
   }
@@ -86,8 +117,8 @@ Reglas estrictas:
 2. Si no es un problema doméstico o no hay información útil, devuelve EXACTAMENTE: {"error": "imagen_invalida"}
 3. En cualquier otro caso devuelve un JSON con esta forma:
 {"resumen": "descripción breve del problema en una frase", "oficios": ["Plomero", "Albañil"], "urgente": false, "advertencia": ""}
-  - "oficios": entre 1 y 3 oficios, del más al menos probable. Usa nombres simples como Plomero, Electricista, Gasista, Albañil, Pintor, Carpintero, Cerrajero, Techista, Herrero, Técnico en aire acondicionado, Jardinero.
-  - "urgente": true solo si hay riesgo (olor a gas, chispas, cables expuestos, filtración grave). En ese caso "advertencia" explica brevemente qué hacer de inmediato.
+- "oficios": entre 1 y 3 oficios, del más al menos probable. Usa nombres simples como Plomero, Electricista, Gasista, Albañil, Pintor, Carpintero, Cerrajero, Techista, Herrero, Técnico en aire acondicionado, Jardinero.
+- "urgente": true solo si hay riesgo (olor a gas, chispas, cables expuestos, filtración grave). En ese caso "advertencia" explica brevemente qué hacer de inmediato.
 Devuelve SOLO JSON válido, sin texto extra.`;
 
     const partsToSend: any[] = [];
@@ -191,11 +222,38 @@ Devuelve SOLO JSON válido, sin texto extra.`;
  * Lista de términos ofensivos, discriminatorios o inapropiados para filtro previo.
  */
 const PALABRAS_OFENSIVAS = [
-  "mierda", "pelotudo", "pelotuda", "boludo de mierda", "hijo de puta",
-  "hija de puta", "puto", "puta", "concha de tu madre", "conchudo",
-  "conchuda", "forro", "forra", "tarado", "tarada", "imbecil", "estafador",
-  "estafadora", "estafa", "robo", "droga", "cocaina", "marihuana", "armas",
-  "sicario", "matar", "asesinar", "violacion", "nazi", "racista", "discriminacion", "odio"
+  "mierda",
+  "pelotudo",
+  "pelotuda",
+  "boludo de mierda",
+  "hijo de puta",
+  "hija de puta",
+  "puto",
+  "puta",
+  "concha de tu madre",
+  "conchudo",
+  "conchuda",
+  "forro",
+  "forra",
+  "tarado",
+  "tarada",
+  "imbecil",
+  "estafador",
+  "estafadora",
+  "estafa",
+  "robo",
+  "droga",
+  "cocaina",
+  "marihuana",
+  "armas",
+  "sicario",
+  "matar",
+  "asesinar",
+  "violacion",
+  "nazi",
+  "racista",
+  "discriminacion",
+  "odio",
 ];
 
 function contieneTerminosInapropiados(texto: string): boolean {
@@ -220,35 +278,24 @@ function contieneTerminosInapropiados(texto: string): boolean {
 function generarDescripcionComercialLocal(
   titulo: string,
   categoria: string,
-  descripcionActual: string = ""
+  descripcionActual: string = "",
 ): string {
   const opciones = [
-    // Opción 1: Enfoque resolutivo y de tranquilidad
     `¿Buscás una solución definitiva y garantizada para ${titulo}? Como profesionales especializados en ${categoria}, cuidamos cada detalle para ofrecerte un trabajo prolijo, puntual y con materiales de primera línea. Contactanos hoy mismo para coordinar una visita y resolverlo sin demoras.`,
-
-    // Opción 2: Enfoque con viñetas de valor
     `Servicio profesional y calificado de ${titulo}:\n• Diagnóstico honesto y evaluación detallada.\n• Materiales de alta resistencia y herramientas de precisión.\n• Cumplimiento estricto de normas de seguridad en ${categoria}.\n¡Escribinos y coordinamos el horario que te quede más cómodo!`,
-
-    // Opción 3: Enfoque técnico y de experiencia
     `Especialistas en ${categoria}: llevamos a cabo trabajos de ${titulo} con amplia trayectoria en el rubro. Nos enfocamos en diagnósticos certeros que van a la raíz del problema, asegurando terminaciones impecables y resultados que perduran en el tiempo. Atención personalizada y garantía de satisfacción.`,
-
-    // Opción 4: Enfoque cercano para el hogar
     `Tu tranquilidad y la de tu hogar son nuestra prioridad. Brindamos servicio integral de ${titulo} con máxima prolijidad, orden y respeto por tus espacios. Brindamos asesoramiento claro de principio a fin para que tomes la mejor decisión sin sobrecostos. Consultanos sin compromiso.`,
-
-    // Opción 5: Enfoque ágil y de respuesta rápida
     `¿Necesitás resolver ${titulo} de forma ágil, segura y con mano de obra experta? Brindamos cobertura rápida en trabajos de ${categoria}, garantizando puntualidad y ejecución impecable bajo los más exigentes estándares técnicos. ¡Escribinos para agendar tu servicio a la brevedad!`,
-
-    // Opción 6: Enfoque de garantía y terminaciones
     `Garantizá el óptimo funcionamiento de tus instalaciones con nuestro servicio de ${titulo}. Nos caracterizamos por la dedicación en cada terminación y el uso exclusivo de insumos homologados en ${categoria}. Trabajo 100% garantizado por escrito y presupuesto accesible.`,
-
-    // Opción 7: Enfoque preventivo y asesoramiento
-    `Evitá dolores de cabeza futuros: realizamos ${titulo} con evaluación técnica exhaustiva. Detectamos y resolvemos cada detalle con herramientas profesionales para asegurar una intervención segura, eficiente y duradera en ${categoria}. ¡Escribinos para coordinar tu consulta hoy mismo!`
+    `Evitá dolores de cabeza futuros: realizamos ${titulo} con evaluación técnica exhaustiva. Detectamos y resolvemos cada detalle con herramientas profesionales para asegurar una intervención segura, eficiente y duradera en ${categoria}. ¡Escribinos para coordinar tu consulta hoy mismo!`,
   ];
 
   const opcionesDisponibles = opciones.filter(
-    (opc) => opc.trim().toLowerCase() !== descripcionActual.trim().toLowerCase()
+    (opc) =>
+      opc.trim().toLowerCase() !== descripcionActual.trim().toLowerCase(),
   );
-  const listaFinal = opcionesDisponibles.length > 0 ? opcionesDisponibles : opciones;
+  const listaFinal =
+    opcionesDisponibles.length > 0 ? opcionesDisponibles : opciones;
 
   return listaFinal[Math.floor(Math.random() * listaFinal.length)];
 }
@@ -260,43 +307,52 @@ function generarDescripcionComercialLocal(
 export const generateDescription = async (req: Request, res: Response) => {
   let tituloLimpio = "";
   let categoriaLimpia = "";
+  let descripcionActualLimpia = "";
 
   try {
     const { titulo, categoria, descripcion_actual } = req.body || {};
 
     if (!titulo || typeof titulo !== "string" || !titulo.trim()) {
       return res.status(400).json({
-        error: "El título del servicio es requerido para redactar la descripción.",
+        error:
+          "El título del servicio es requerido para redactar la descripción.",
       });
     }
 
     if (!categoria || typeof categoria !== "string" || !categoria.trim()) {
       return res.status(400).json({
-        error: "La categoría del servicio es requerida para contextualizar la propuesta.",
+        error:
+          "La categoría del servicio es requerida para contextualizar la propuesta.",
       });
     }
 
     tituloLimpio = titulo.trim();
     categoriaLimpia = categoria.trim();
-    const descripcionActualLimpia = typeof descripcion_actual === "string" ? descripcion_actual.trim() : "";
+    descripcionActualLimpia =
+      typeof descripcion_actual === "string" ? descripcion_actual.trim() : "";
 
     const textoCompleto = `${tituloLimpio} ${categoriaLimpia}`;
     if (contieneTerminosInapropiados(textoCompleto)) {
       return res.status(400).json({
-        error: "El contenido ingresado contiene términos ofensivos, inapropiados o discriminatorios no permitidos.",
+        error:
+          "El contenido ingresado contiene términos ofensivos, inapropiados o discriminatorios no permitidos.",
       });
     }
 
-    const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+    const apiKey = (
+      process.env.GEMINI_API_KEY ||
+      process.env.GOOGLE_API_KEY ||
+      ""
+    ).trim();
 
     if (!apiKey) {
       console.warn(
-        "Aviso: GEMINI_API_KEY no detectada en .env. Utilizando generador comercial dinámico de respaldo."
+        "Aviso: GEMINI_API_KEY no detectada en .env. Utilizando generador comercial dinámico de respaldo.",
       );
       const fallbackLocal = generarDescripcionComercialLocal(
         tituloLimpio,
         categoriaLimpia,
-        descripcionActualLimpia
+        descripcionActualLimpia,
       );
       return res.status(200).json({
         descripcion: fallbackLocal,
@@ -316,25 +372,25 @@ Tu objetivo es crear una propuesta de descripción comercial, persuasiva y convi
 
 REGLAS ESTRICTAS DE REDACCIÓN Y SEGURIDAD:
 1. ENFOQUE COMERCIAL Y PERSUASIVO:
-   - Redacta un texto vendedor, claro y profesional que genere máxima confianza e invite al cliente a contratar de inmediato.
-   - Enfatiza experiencia, puntualidad, diagnóstico riguroso, uso de herramientas profesionales y garantía de trabajo bien hecho.
-   - REGLA ESTRICTA: NO incluyas montos numéricos, tarifas ni precios en el texto de la descripción. El precio ya se visualiza por separado en la interfaz.
+  - Redacta un texto vendedor, claro y profesional que genere máxima confianza e invite al cliente a contratar de inmediato.
+  - Enfatiza experiencia, puntualidad, diagnóstico riguroso, uso de herramientas profesionales y garantía de trabajo bien hecho.
+  - REGLA ESTRICTA: NO incluyas montos numéricos, tarifas ni precios en el texto de la descripción. El precio ya se visualiza por separado en la interfaz.
 2. ALEATORIO Y NO ESTÁTICO (DIVERSIDAD CREATIVA):
-   - Cada redacción debe ser única y original. Varía la estructura y los ganchos comerciales. Evita plantillas repetitivas o acartonadas.
+  - Cada redacción debe ser única y original. Varía la estructura y los ganchos comerciales. Evita plantillas repetitivas o acartonadas.
 3. CALIDAD LINGÜÍSTICA:
-   - Español natural (estilo rioplatense/latinoamericano profesional). Absolutamente libre de faltas ortográficas o problemas de concordancia.
-   - Longitud ideal: 2 a 3 oraciones contundentes o 1 párrafo de entre 50 y 85 palabras.
+  - Español natural (estilo rioplatense/latinoamericano profesional). Absolutamente libre de faltas ortográficas o problemas de concordancia.
+  - Longitud ideal: 2 a 3 oraciones contundentes o 1 párrafo de entre 50 y 85 palabras.
 4. FILTRO ESTRICTO DE SEGURIDAD (TOLERANCIA CERO):
-   - Prohibido de manera explícita e intransigente incluir lenguaje vulgar, soez, ofensivo, difamatorio, violento o discriminatorio por motivos de raza, género, religión o nacionalidad.
-   - Si los datos provistos denotan contenido inapropiado o ilícito, responde ÚNICAMENTE: {"error": "contenido_inapropiado"}
+  - Prohibido de manera explícita e intransigente incluir lenguaje vulgar, soez, ofensivo, difamatorio, violento o discriminatorio por motivos de raza, género, religión o nacionalidad.
+  - Si los datos provistos denotan contenido inapropiado o ilícito, responde ÚNICAMENTE: {"error": "contenido_inapropiado"}
 5. FORMATO DE SALIDA ESTRICTO:
-   - Responde EXCLUSIVAMENTE con un JSON válido con la siguiente clave:
+  - Responde EXCLUSIVAMENTE con un JSON válido con la siguiente clave:
    {"descripcion": "texto de la propuesta comercial aquí"}
    No agregues explicaciones adicionales, ni introducciones ni código Markdown fuera del JSON.`;
 
     const partsToSend = [{ text: prompt }];
 
-    const response = await generarConFallback(partsToSend, 0.75);
+    const response = await generarConFallback(partsToSend, 0.75, 2500, 1);
 
     let parsedResponse: any;
     try {
@@ -346,7 +402,10 @@ REGLAS ESTRICTAS DE REDACCIÓN Y SEGURIDAD:
         .trim();
       parsedResponse = JSON.parse(cleaned);
     } catch (parseError) {
-      console.warn("No se pudo parsear como JSON directo, usando texto limpio:", parseError);
+      console.warn(
+        "No se pudo parsear como JSON directo, usando texto limpio:",
+        parseError,
+      );
       if (response.text && response.text.trim().length > 10) {
         const fallbackText = response.text
           .replace(/[{}"\\]/g, "")
@@ -361,7 +420,8 @@ REGLAS ESTRICTAS DE REDACCIÓN Y SEGURIDAD:
 
     if (parsedResponse.error === "contenido_inapropiado") {
       return res.status(400).json({
-        error: "El servicio no cumple con las normas de seguridad de contenido de ExpertoYa.",
+        error:
+          "El servicio no cumple con las normas de seguridad de contenido de ExpertoYa.",
       });
     }
 
@@ -370,9 +430,14 @@ REGLAS ESTRICTAS DE REDACCIÓN Y SEGURIDAD:
       parsedResponse.description ||
       parsedResponse.texto;
 
-    if (!descripcionFinal || typeof descripcionFinal !== "string" || !descripcionFinal.trim()) {
+    if (
+      !descripcionFinal ||
+      typeof descripcionFinal !== "string" ||
+      !descripcionFinal.trim()
+    ) {
       return res.status(500).json({
-        error: "La IA no pudo generar una descripción adecuada en este intento.",
+        error:
+          "La IA no pudo generar una descripción adecuada en este intento.",
       });
     }
 
@@ -380,28 +445,234 @@ REGLAS ESTRICTAS DE REDACCIÓN Y SEGURIDAD:
       descripcion: descripcionFinal.trim(),
     });
   } catch (error: any) {
-    console.error("Error en generateDescription ->", error?.status || error?.code, error?.message || error);
+    console.error(
+      "Error en generateDescription ->",
+      error?.status || error?.code,
+      error?.message || error,
+    );
 
     if (tituloLimpio && categoriaLimpia) {
-      console.warn("Recurriendo al generador de contingencia tras fallo en API de Gemini.");
+      console.warn(
+        "Recurriendo al generador de contingencia tras fallo en API de Gemini.",
+      );
       const fallbackLocal = generarDescripcionComercialLocal(
         tituloLimpio,
-        categoriaLimpia
+        categoriaLimpia,
+        descripcionActualLimpia,
       );
       return res.status(200).json({
         descripcion: fallbackLocal,
-        aviso: "Propuesta generada mediante motor de respaldo por saturación de servicio externo.",
+        aviso:
+          "Propuesta generada mediante motor de respaldo por saturación de servicio externo.",
       });
     }
 
     if (error?.status === 429) {
       return res.status(429).json({
-        error: "El asistente de IA se encuentra momentáneamente saturado. Por favor intenta en un instante.",
+        error:
+          "El asistente de IA se encuentra momentáneamente saturado. Por favor intenta en un instante.",
       });
     }
 
     return res.status(500).json({
-      error: "Error interno en el servicio de IA al generar la propuesta comercial.",
+      error:
+        "Error interno en el servicio de IA al generar la propuesta comercial.",
+    });
+  }
+};
+
+function generarBiografiaComercialLocal(
+  oficiosLista: string[],
+  aniosExp: number | null,
+  bioActual: string = ""
+): string {
+  const oficiosTexto =
+    oficiosLista.length > 1
+      ? `${oficiosLista.slice(0, -1).join(", ")} y ${oficiosLista[oficiosLista.length - 1]}`
+      : oficiosLista[0] || "oficios generales";
+
+  const expTexto =
+    aniosExp !== null && aniosExp > 0
+      ? ` con ${aniosExp} ${aniosExp === 1 ? "año" : "años"} de experiencia`
+      : " con sólida trayectoria";
+
+  const opciones = [
+    `Especialista en ${oficiosTexto}${expTexto}. Trabajo con prolijidad, puntualidad y materiales de primera calidad para brindarte soluciones seguras y duraderas. ¡Consultame sin compromiso!`,
+    `Profesional en ${oficiosTexto}${expTexto} en el rubro. Diagnósticos claros, terminaciones impecables y atención personalizada para resolver tus necesidades en tiempo y forma.`,
+    `¿Buscás un servicio confiable en ${oficiosTexto}? Cuento${expTexto} ofreciendo trabajos garantizados, asesoramiento honesto y máxima dedicación en cada detalle.`,
+    `Experto en ${oficiosTexto}${expTexto}. Me destaco por la responsabilidad, el orden en cada espacio y resultados duraderos bajo las mejores prácticas técnicas. ¡Coordinemos tu visita!`,
+  ];
+
+  const disponibles = opciones.filter(
+    (o) => o.trim().toLowerCase() !== bioActual.trim().toLowerCase()
+  );
+  const elegida =
+    (disponibles.length > 0 ? disponibles : opciones)[
+      Math.floor(Math.random() * (disponibles.length > 0 ? disponibles.length : opciones.length))
+    ];
+  return elegida.slice(0, 300);
+}
+
+/**
+ * POST /api/ia/generate-bio
+ * Genera una biografía profesional y vendedora ("Sobre mí") usando los oficios y años de experiencia.
+ */
+export const generateBio = async (req: Request, res: Response) => {
+  let oficiosLimpios: string[] = [];
+  let aniosExpNum: number | null = null;
+
+  try {
+    const { oficios, experiencia, anios_experiencia, bio_actual, nombre } =
+      req.body || {};
+
+    if (Array.isArray(oficios)) {
+      oficiosLimpios = oficios
+        .map((o) => String(o).trim())
+        .filter(Boolean);
+    } else if (typeof oficios === "string" && oficios.trim()) {
+      oficiosLimpios = oficios
+        .split(",")
+        .map((o) => o.trim())
+        .filter(Boolean);
+    }
+
+    if (oficiosLimpios.length === 0) {
+      return res.status(400).json({
+        error: "Seleccioná al menos un oficio para redactar tu biografía con IA.",
+      });
+    }
+
+    const rawExp = experiencia !== undefined ? experiencia : anios_experiencia;
+    if (rawExp !== undefined && rawExp !== null && String(rawExp).trim() !== "") {
+      const parsed = parseInt(String(rawExp).trim(), 10);
+      if (!isNaN(parsed) && parsed >= 0) {
+        aniosExpNum = parsed;
+      }
+    }
+
+    const bioActualLimpia =
+      typeof bio_actual === "string" ? bio_actual.trim() : "";
+    const nombreLimpio = typeof nombre === "string" ? nombre.trim() : "";
+
+    const textoValidar = `${oficiosLimpios.join(" ")} ${nombreLimpio}`;
+    if (contieneTerminosInapropiados(textoValidar)) {
+      return res.status(400).json({
+        error:
+          "Los datos ingresados contienen términos inapropiados no permitidos.",
+      });
+    }
+
+    const apiKey = (
+      process.env.GEMINI_API_KEY ||
+      process.env.GOOGLE_API_KEY ||
+      ""
+    ).trim();
+
+    if (!apiKey) {
+      const fallbackLocal = generarBiografiaComercialLocal(
+        oficiosLimpios,
+        aniosExpNum,
+        bioActualLimpia
+      );
+      return res.status(200).json({
+        biografia: fallbackLocal,
+        motor: "contingencia",
+      });
+    }
+
+    const expContexto =
+      aniosExpNum !== null
+        ? aniosExpNum === 0
+          ? "Recién comienza su trayectoria profesional pero con gran formación y compromiso"
+          : `${aniosExpNum} ${aniosExpNum === 1 ? "año" : "años"} de experiencia comprobable`
+        : "Experiencia no especificada (enfocate en profesionalismo y calidad)";
+
+    const variacionContexto = bioActualLimpia
+      ? `\nREGLA DE VARIACIÓN: El profesional ya tiene este texto: "${bioActualLimpia}". Redactá una alternativa diferente en tono y apertura.`
+      : "";
+
+    const prompt = `Actúa como un redactor comercial experto para "ExpertoYa", plataforma de oficios y servicios técnicos en Argentina.
+
+Redactá una biografía ("Sobre mí") en primera persona, profesional, cercana y vendedora para el perfil público de este profesional:
+- Oficios / Especialidades: ${oficiosLimpios.join(", ")}
+- Años de experiencia: ${expContexto}${nombreLimpio ? `\n- Nombre: ${nombreLimpio}` : ""}${variacionContexto}
+
+REGLAS ESTRICTAS:
+1. LONGITUD MÁXIMA OBLIGATORIA: Máximo 280 caracteres (con espacios incluidos). Debe entrar en un campo de 300 caracteres sin cortarse.
+2. ENFOQUE VENDEDOR: Transmití confianza, puntualidad, prolijidad, garantía de trabajo bien hecho e invitá a consultar o contratar.
+3. NO incluyas precios, tarifas ni datos de contacto (teléfonos, emails, redes).
+4. Español natural (estilo rioplatense/argentino profesional), sin faltas ortográficas.
+5. Si los datos contienen contenido ofensivo o ilícito, respondé ÚNICAMENTE: {"error": "contenido_inapropiado"}
+6. Respondé EXCLUSIVAMENTE con un JSON válido:
+{"biografia": "texto de la biografía aquí"}`;
+
+    const response = await generarConFallback([{ text: prompt }], 0.75);
+
+    let parsedResponse: any;
+    try {
+      const rawText = (response.text || "").trim();
+      const cleaned = rawText
+        .replace(/^```json/i, "")
+        .replace(/^```/, "")
+        .replace(/```$/, "")
+        .trim();
+      parsedResponse = JSON.parse(cleaned);
+    } catch {
+      if (response.text && response.text.trim().length > 10) {
+        const fallbackText = response.text
+          .replace(/[{}"\\]/g, "")
+          .replace(/^biografia:\s*/i, "")
+          .trim()
+          .slice(0, 300);
+        return res.status(200).json({ biografia: fallbackText });
+      }
+      const fallbackLocal = generarBiografiaComercialLocal(
+        oficiosLimpios,
+        aniosExpNum,
+        bioActualLimpia
+      );
+      return res.status(200).json({ biografia: fallbackLocal, motor: "contingencia" });
+    }
+
+    if (parsedResponse.error === "contenido_inapropiado") {
+      return res.status(400).json({
+        error: "Los datos no cumplen con las normas de seguridad de ExpertoYa.",
+      });
+    }
+
+    const bioFinal =
+      parsedResponse.biografia ||
+      parsedResponse.descripcion ||
+      parsedResponse.texto;
+
+    if (!bioFinal || typeof bioFinal !== "string" || !bioFinal.trim()) {
+      const fallbackLocal = generarBiografiaComercialLocal(
+        oficiosLimpios,
+        aniosExpNum,
+        bioActualLimpia
+      );
+      return res.status(200).json({ biografia: fallbackLocal, motor: "contingencia" });
+    }
+
+    return res.status(200).json({
+      biografia: bioFinal.trim().slice(0, 300),
+    });
+  } catch (error: any) {
+    console.error("Error en generateBio ->", error?.status || error?.code, error?.message || error);
+
+    if (oficiosLimpios.length > 0) {
+      const fallbackLocal = generarBiografiaComercialLocal(
+        oficiosLimpios,
+        aniosExpNum
+      );
+      return res.status(200).json({
+        biografia: fallbackLocal,
+        motor: "contingencia",
+      });
+    }
+
+    return res.status(500).json({
+      error: "Error interno al generar la biografía con IA.",
     });
   }
 };
