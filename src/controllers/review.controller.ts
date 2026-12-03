@@ -3,6 +3,7 @@ import multer from "multer";
 import { prisma } from "../config/prisma";
 import { AuthRequest } from "../middlewares/auth.middleware";
 import { subirArchivo } from "../services/storage.service";
+import { notificacionService } from "../services/notification.service";
 
 /**
  * Configuración de Multer para la subida de imágenes de reseñas:
@@ -299,6 +300,24 @@ export const crearResena = async (
       };
     });
 
+    const nombreCliente = `${resultado.resena.cliente?.nombre ?? "Un cliente"} ${resultado.resena.cliente?.apellido ?? ""}`.trim();
+    notificacionService
+      .sendPushNotification(
+        profesionalId,
+        `Nueva reseña (${calificacionNum}★)`,
+        `${nombreCliente} calificó tu trabajo "${solicitud.servicio.titulo_servicio}".`,
+        {
+          type: "NUEVA_RESENA",
+          solicitudId: solicitud.id,
+          resenaId: resultado.resena.id,
+          ruta: "/notificaciones",
+          critica: false,
+        },
+      )
+      .catch((err: any) =>
+        console.error("[crearResena] Error enviando push:", err?.message || err),
+      );
+
     res.status(201).json({
       message: "Reseña registrada con éxito.",
       data: resultado.resena,
@@ -387,6 +406,23 @@ export const responderResena = async (
         },
       },
     });
+
+    notificacionService
+      .sendPushNotification(
+        resena.clienteId,
+        "El profesional respondió tu reseña",
+        respuesta.trim().slice(0, 100),
+        {
+          type: "RESPUESTA_RESENA",
+          solicitudId: resena.solicitudId,
+          resenaId: resena.id,
+          ruta: "/mis-solicitudes",
+          critica: false,
+        },
+      )
+      .catch((err: any) =>
+        console.error("[responderResena] Error enviando push:", err?.message || err),
+      );
 
     res.status(200).json({
       message: "Respuesta publicada exitosamente.",

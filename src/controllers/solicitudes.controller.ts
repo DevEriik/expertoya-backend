@@ -1,8 +1,7 @@
 import { Response } from "express";
 import { AuthRequest } from "../middlewares/auth.middleware";
-import { PrismaClient } from "@prisma/client";
-
-const prisma = new PrismaClient();
+import { prisma } from "../config/prisma";
+import { notificacionService } from "../services/notification.service";
 
 export const crearSolicitud = async (req: AuthRequest, res: Response) => {
   try {
@@ -32,6 +31,9 @@ export const crearSolicitud = async (req: AuthRequest, res: Response) => {
         expira_at: new Date(Date.now() + 48 * 60 * 60 * 1000), 
       },
       include: {
+        cliente: {
+          select: { nombre: true, apellido: true },
+        },
         servicio: {
           include: {
             oficio: true,
@@ -39,6 +41,28 @@ export const crearSolicitud = async (req: AuthRequest, res: Response) => {
         },
       },
     });
+
+    const nombreCliente = `${nuevaSolicitud.cliente?.nombre ?? "Un cliente"} ${nuevaSolicitud.cliente?.apellido ?? ""}`.trim();
+    const tituloServicio = nuevaSolicitud.servicio?.titulo_servicio || "tu servicio";
+    const receptorId = nuevaSolicitud.servicio?.profesional_id || profesionalId;
+
+    if (receptorId) {
+      notificacionService
+        .sendPushNotification(
+          receptorId,
+          "Nueva solicitud de trabajo",
+          `${nombreCliente} solicitó "${tituloServicio}"`,
+          {
+            type: "NUEVA_SOLICITUD",
+            solicitudId: nuevaSolicitud.id,
+            ruta: "/solicitudes",
+            critica: true,
+          },
+        )
+        .catch((err: any) =>
+          console.error("[crearSolicitud] Error enviando push:", err?.message || err),
+        );
+    }
 
     return res.status(201).json({
       message: "Solicitud creada con éxito",
@@ -206,7 +230,41 @@ export const responderSolicitud = async (req: AuthRequest, res: Response) => {
       data: {
         estado_solicitud_trabajo: accion,
       },
+      include: {
+        servicio: {
+          select: {
+            titulo_servicio: true,
+            profesional: {
+              select: {
+                usuario: { select: { nombre: true, apellido: true } },
+              },
+            },
+          },
+        },
+      },
     });
+
+    const nombrePro = `${solicitudActualizada.servicio?.profesional?.usuario?.nombre ?? "El profesional"} ${solicitudActualizada.servicio?.profesional?.usuario?.apellido ?? ""}`.trim();
+    const tituloServicio = solicitudActualizada.servicio?.titulo_servicio || "tu solicitud";
+    const esAceptada = accion === "ACEPTADO";
+
+    notificacionService
+      .sendPushNotification(
+        solicitudActualizada.cliente_id,
+        esAceptada ? "¡Solicitud aceptada!" : "Solicitud rechazada",
+        esAceptada
+          ? `${nombrePro} aceptó tu solicitud para "${tituloServicio}".`
+          : `${nombrePro} no pudo tomar tu solicitud para "${tituloServicio}".`,
+        {
+          type: esAceptada ? "SOLICITUD_ACEPTADA" : "SOLICITUD_RECHAZADA",
+          solicitudId: solicitudActualizada.id,
+          ruta: esAceptada ? `/chat/${solicitudActualizada.id}` : "/mis-solicitudes",
+          critica: esAceptada,
+        },
+      )
+      .catch((err: any) =>
+        console.error("[responderSolicitud] Error enviando push:", err?.message || err),
+      );
 
     return res.json({
       message: `Solicitud actualizada con éxito`,

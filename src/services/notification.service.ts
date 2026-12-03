@@ -11,12 +11,11 @@ const expo = new Expo({
   accessToken: process.env.EXPO_ACCESS_TOKEN || undefined,
 });
 
-let firebaseInicializado = false;
+let firebaseWarningShown = false;
 function getFirebaseMessaging(): Messaging | null {
-  if (firebaseInicializado) {
-    return getApps().length > 0 ? getMessaging() : null;
+  if (getApps().length > 0) {
+    return getMessaging();
   }
-  firebaseInicializado = true;
 
   try {
     let serviceAccount: ServiceAccount | null = null;
@@ -33,21 +32,23 @@ function getFirebaseMessaging(): Messaging | null {
     }
 
     if (!serviceAccount) {
-      console.warn(
-        "[Notificaciones] Firebase Admin no configurado (falta FIREBASE_SERVICE_ACCOUNT_JSON o firebase-service-account.json).",
-      );
+      if (!firebaseWarningShown) {
+        firebaseWarningShown = true;
+        console.error(
+          "[Notificaciones FCM] ❌ Firebase Admin NO configurado: falta FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_SERVICE_ACCOUNT_PATH o firebase-service-account.json. Los tokens FCM nativos NO recibirán push.",
+        );
+      }
       return null;
     }
 
-    if (getApps().length === 0) {
-      initializeApp({
-        credential: cert(serviceAccount),
-      });
-    }
+    initializeApp({
+      credential: cert(serviceAccount),
+    });
+    console.log("[Notificaciones FCM] ✅ Firebase Admin inicializado correctamente.");
     return getMessaging();
   } catch (error: any) {
     console.error(
-      "[Notificaciones] Error inicializando Firebase Admin:",
+      "[Notificaciones FCM] ❌ Error inicializando Firebase Admin:",
       error?.message || error,
     );
     return null;
@@ -68,7 +69,13 @@ export interface NotificationData {
   role?: string;
   payoutId?: string;
   ruta?: string;
-  critica?: boolean; // Añadir esta propiedad
+  critica?: boolean;
+  roomUrl?: string;
+  callerName?: string;
+  callerAvatar?: string | null;
+  sesionId?: string;
+  resenaId?: string;
+  mensajeId?: string;
 }
 
 export class NotificacionService {
@@ -164,12 +171,18 @@ export class NotificacionService {
       // 1. Envío vía Firebase Cloud Messaging (tokens nativos de React Native)
       if (fcmTokens.length > 0) {
         const messaging = getFirebaseMessaging();
-        if (messaging) {
+        if (!messaging) {
+          console.error(
+            `[Notificaciones FCM] ❌ Se omitió el envío de ${notificacion.tipo} (${notificacion.id}) a ${fcmTokens.length} token(s) FCM porque Firebase Admin no está configurado.`,
+          );
+        } else {
           const dataStrings: Record<string, string> = {};
           for (const [k, v] of Object.entries({
             ...dataBase,
             notificacionId: notificacion.id,
             tipo: notificacion.tipo,
+            title: notificacion.titulo,
+            body: notificacion.cuerpo,
           })) {
             if (v !== undefined && v !== null) {
               dataStrings[k] = String(v);
@@ -192,10 +205,15 @@ export class NotificacionService {
                 priority: "high",
                 notification: {
                   channelId: canalId,
+                  defaultVibrateTimings: true,
+                  notificationCount: noLeidas,
                   ...(usuario.sonidoActivo ? { sound: "default" } : {}),
                 },
               },
               apns: {
+                headers: {
+                  "apns-priority": "10",
+                },
                 payload: {
                   aps: {
                     badge: noLeidas,
@@ -207,13 +225,23 @@ export class NotificacionService {
 
             if (batchResponse.successCount > 0) {
               enviado = true;
+              console.log(
+                `[Notificaciones FCM] ✅ Enviada "${notificacion.tipo}" (${notificacion.id}) a ${batchResponse.successCount}/${fcmTokens.length} dispositivo(s) de usuario ${notificacion.userId}`,
+              );
+            }
+
+            if (batchResponse.failureCount > 0) {
+              console.warn(
+                `[Notificaciones FCM] ⚠️ Fallaron ${batchResponse.failureCount}/${fcmTokens.length} envíos para ${notificacion.id}`,
+              );
             }
 
             batchResponse.responses.forEach((resp, idx) => {
               if (!resp.success) {
                 const code = resp.error?.code;
+                const tokenPreview = String(fcmTokens[idx] || "").slice(0, 18);
                 console.error(
-                  `[Notificaciones FCM] Error (${fcmTokens[idx]}):`,
+                  `[Notificaciones FCM] ❌ Error (${tokenPreview}...):`,
                   code,
                   resp.error?.message,
                 );
@@ -227,7 +255,7 @@ export class NotificacionService {
             });
           } catch (error: any) {
             console.error(
-              "[Notificaciones FCM] Error enviando multicast:",
+              "[Notificaciones FCM] ❌ Error enviando multicast:",
               error?.message || error,
             );
           }
@@ -268,10 +296,14 @@ export class NotificacionService {
           }
 
           tickets.forEach((ticket, index) => {
-            if (ticket.status === "error") {
-              const destinatario = chunk[index];
+            const destinatario = chunk[index];
+            if (ticket.status === "ok") {
+              console.log(
+                `[Notificaciones Expo] ✅ Ticket OK (${ticket.id}) para ${String(destinatario?.to).slice(0, 24)}...`,
+              );
+            } else if (ticket.status === "error") {
               console.error(
-                `[Notificaciones] Ticket con error (${destinatario?.to}):`,
+                `[Notificaciones Expo] ❌ Ticket con error (${destinatario?.to}):`,
                 ticket.message,
                 ticket.details?.error,
               );
@@ -351,14 +383,23 @@ export class NotificacionService {
     userId: string,
     solicitudId: string,
     nombreLlamante: string,
+    extra?: {
+      roomUrl?: string;
+      callerAvatar?: string | null;
+      sesionId?: string;
+    },
   ): Promise<void> {
     await this.sendPushNotification(
       userId,
-      "Llamada entrante",
+      "Videollamada entrante",
       `${nombreLlamante} te está llamando`,
       {
         type: "LLAMADA_ENTRANTE",
-        solicitudId: solicitudId,
+        solicitudId,
+        roomUrl: extra?.roomUrl,
+        callerName: nombreLlamante,
+        callerAvatar: extra?.callerAvatar ?? undefined,
+        sesionId: extra?.sesionId,
         ruta: `/llamada/${solicitudId}`,
         critica: true,
       },
@@ -385,6 +426,7 @@ export class NotificacionService {
         type: "ESTADO_PAGO",
         solicitudId: solicitudId,
         pagoId: pagoId,
+        ruta: `/pagos/${solicitudId}`,
         critica: estado !== "RETENIDO",
       },
     );
