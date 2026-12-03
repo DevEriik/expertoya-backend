@@ -226,9 +226,22 @@ export const logout = async (
 ): Promise<void> => {
   try {
     const token = req.headers.authorization?.split(" ")[1];
+    const pushToken =
+      typeof req.body?.pushToken === "string" ? req.body.pushToken.trim() : "";
 
     if (token) {
       await prisma.sesion.deleteMany({ where: { token } });
+    }
+
+    if (pushToken) {
+      await prisma.dispositivoPush
+        .deleteMany({
+          where: {
+            token: pushToken,
+            ...(req.user?.userId ? { userId: req.user.userId } : {}),
+          },
+        })
+        .catch(() => {});
     }
 
     res.json({ mensaje: "Sesión cerrada correctamente" });
