@@ -92,6 +92,36 @@ interface ConfirmCompletionResult {
   estado_pago: EstadoPago;
 }
 
+interface ResumenProfesionalPayout {
+  estado: EstadoPayout;
+  monto: string;
+  metodo: string;
+  pagado_en: Date | null;
+}
+
+interface ResumenProfesionalItem {
+  solicitud_id: string;
+  servicio: string;
+  cliente: string;
+  fecha_liberacion: string | null;
+  monto_total: string;
+  comision_plataforma: string;
+  fee_mp: string;
+  neto_profesional: string;
+  pago_estado: EstadoPago;
+  payout: ResumenProfesionalPayout | null;
+}
+
+interface ResumenProfesionalResult {
+  moneda: string;
+  totales: {
+    liberado_pendiente: string;
+    acreditado: string;
+    retenido: string;
+  };
+  items: ResumenProfesionalItem[];
+}
+
 export class PaymentService {
   constructor(
     private readonly prismaClient: PrismaClient,
@@ -880,6 +910,131 @@ export class PaymentService {
       comprobante_url: pago.comprobante_url,
       pago_id: pago.id,
       estado_pago: pago.estado_pago,
+    };
+  }
+
+  /**
+   * Devuelve el resumen de saldo escrow de un profesional.
+   *
+   * - Un PROFESIONAL solo puede consultar sus propios pagos.
+   * - Un ADMIN puede filtrar por `profesional_id`; sin filtro ve todos.
+   *
+   * Criterio de totales (siempre sobre `monto_neto_profesional`):
+   * - `retenido`: pagos RETENIDO, EN_DISPUTA o REVISION_MANUAL (aún en escrow).
+   * - `liberado_pendiente`: pagos LIBERADO con payout PENDIENTE o PROCESANDO.
+   * - `acreditado`: pagos LIBERADO con payout PAGADO.
+   *
+   * @param userId ID del usuario autenticado.
+   * @param userRole Rol del usuario autenticado.
+   * @param profesionalIdFiltro Filtro opcional por profesional (solo ADMIN).
+   * @returns Totales e items del resumen.
+   */
+  async getResumenProfesional(
+    userId: string,
+    userRole: string,
+    profesionalIdFiltro?: string,
+  ): Promise<ResumenProfesionalResult> {
+    let profesionalId: string | undefined;
+
+    if (userRole === "ADMIN") {
+      profesionalId = profesionalIdFiltro;
+    } else if (userRole === "PROFESIONAL") {
+      profesionalId = userId;
+    } else {
+      throw new Error(
+        "No tienes permiso para consultar el resumen de escrow.",
+      );
+    }
+
+    const where: Prisma.PagoEscrowWhereInput = profesionalId
+      ? { solicitud: { servicio: { profesional_id: profesionalId } } }
+      : {};
+
+    const pagos = await this.prismaClient.pagoEscrow.findMany({
+      where,
+      include: {
+        solicitud: {
+          include: {
+            cliente: { select: { nombre: true, apellido: true } },
+            servicio: {
+              select: {
+                titulo_servicio: true,
+                oficio: { select: { nombre_oficio: true } },
+              },
+            },
+          },
+        },
+        payout: true,
+      },
+      orderBy: [{ fecha_pago: "desc" }, { creado_en: "desc" }],
+    });
+
+    const estadosRetenidos: EstadoPago[] = [
+      EstadoPago.RETENIDO,
+      EstadoPago.EN_DISPUTA,
+      EstadoPago.REVISION_MANUAL,
+    ];
+    const estadosPayoutPendiente: EstadoPayout[] = [
+      EstadoPayout.PENDIENTE,
+      EstadoPayout.PROCESANDO,
+    ];
+
+    const totales = {
+      liberado_pendiente: toDecimal(0),
+      acreditado: toDecimal(0),
+      retenido: toDecimal(0),
+    };
+
+    const items: ResumenProfesionalItem[] = pagos.map((pago) => {
+      if (pago.estado_pago === EstadoPago.LIBERADO && pago.payout) {
+        if (estadosPayoutPendiente.includes(pago.payout.estado)) {
+          totales.liberado_pendiente = totales.liberado_pendiente.plus(
+            pago.monto_neto_profesional,
+          );
+        } else if (pago.payout.estado === EstadoPayout.PAGADO) {
+          totales.acreditado = totales.acreditado.plus(
+            pago.monto_neto_profesional,
+          );
+        }
+      } else if (estadosRetenidos.includes(pago.estado_pago)) {
+        totales.retenido = totales.retenido.plus(
+          pago.monto_neto_profesional,
+        );
+      }
+
+      return {
+        solicitud_id: pago.solicitud_id,
+        servicio:
+          pago.solicitud.servicio.titulo_servicio ||
+          pago.solicitud.servicio.oficio.nombre_oficio,
+        cliente: `${pago.solicitud.cliente.nombre} ${pago.solicitud.cliente.apellido}`.trim(),
+        fecha_liberacion: pago.fecha_liberacion
+          ? pago.fecha_liberacion.toISOString()
+          : null,
+        monto_total: pago.monto_total.toFixed(2),
+        comision_plataforma: pago.comision_plataforma.toFixed(2),
+        fee_mp: pago.fee_mp.toFixed(2),
+        neto_profesional: pago.monto_neto_profesional.toFixed(2),
+        pago_estado: pago.estado_pago,
+        payout: pago.payout
+          ? {
+              estado: pago.payout.estado,
+              monto: pago.payout.monto.toFixed(2),
+              metodo: pago.payout.metodo,
+              pagado_en: pago.payout.pagado_en,
+            }
+          : null,
+      };
+    });
+
+    return {
+      moneda: pagos[0]?.moneda ?? "ARS",
+      totales: {
+        liberado_pendiente: totales.liberado_pendiente.toFixed(2),
+        acreditado: totales.acreditado.toFixed(2),
+        retenido: totales.retenido.toFixed(2),
+      },
+      items,
     };
   }
 
