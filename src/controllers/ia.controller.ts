@@ -229,7 +229,7 @@ Devuelve SOLO JSON válido, sin texto extra.`;
     }
     partsToSend.push({ text: prompt });
 
-    const response = await generarConFallback(partsToSend, 0.3, 4500, 1);
+    const response = await generarConFallback(partsToSend, 0.3, 9000, 1);
 
     let parsedResponse: any;
     try {
