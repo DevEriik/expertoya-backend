@@ -233,8 +233,28 @@ Devuelve SOLO JSON válido, sin texto extra.`;
 
     let parsedResponse: any;
     try {
-      parsedResponse = JSON.parse(response.text || "{}");
+      const rawText = (response.text || "").trim();
+      const cleaned = rawText
+        .replace(/^```json/i, "")
+        .replace(/^```/, "")
+        .replace(/```$/, "")
+        .trim();
+      parsedResponse = JSON.parse(cleaned || "{}");
     } catch {
+      if (descripcion) {
+        const local = analizarProblemaLocal(descripcion);
+        return res.status(200).json({
+          oficios_sugeridos: local.oficios,
+          oficios: local.oficios.map((nombre) => ({
+            nombre,
+            enlace: construirEnlace(nombre),
+          })),
+          resumen: local.resumen,
+          urgente: local.urgente,
+          advertencia: local.advertencia || null,
+          motor: "contingencia",
+        });
+      }
       return res
         .status(502)
         .json({ error: "La IA devolvió una respuesta inválida." });
