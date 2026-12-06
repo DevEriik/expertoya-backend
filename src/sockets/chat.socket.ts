@@ -598,6 +598,30 @@ export const initChatSocket = (io: Server) => {
             return;
           }
 
+          const llamadaExistente = llamadasActivas.get(solicitud_id);
+          if (llamadaExistente) {
+            const antiguedadMs = Date.now() - llamadaExistente.iniciado_en.getTime();
+            if (llamadaExistente.estado === "conectada" || antiguedadMs < 90_000) {
+              const errorMsg = "Ya hay una videollamada activa para este servicio.";
+              socket.emit("call:error", { mensaje: errorMsg });
+              callback?.({ error: errorMsg });
+              return;
+            }
+            llamadasActivas.delete(solicitud_id);
+          }
+
+          for (const [, activa] of llamadasActivas.entries()) {
+            const involucraReceptor =
+              activa.caller_id === recipientId || activa.recipient_id === recipientId;
+            if (involucraReceptor) {
+              const errorMsg =
+                "El usuario se encuentra en otra videollamada en este momento.";
+              socket.emit("call:error", { mensaje: errorMsg });
+              callback?.({ error: errorMsg });
+              return;
+            }
+          }
+
           const callerData = esCliente
             ? {
                 id: solicitud.cliente.id,
@@ -640,19 +664,17 @@ export const initChatSocket = (io: Server) => {
           llamadasActivas.set(solicitud_id, llamada);
           socketToSolicitudLlamada.set(socket.id, solicitud_id);
 
-          const roomName = `solicitud_${solicitud_id}`;
           const invitePayload = {
             solicitud_id,
+            recipient_id: recipientId,
             roomUrl: salaDaily.url,
             roomName: salaDaily.name,
             caller: callerData,
             sesion_id: sesion.id,
           };
 
-          socket.to(roomName).emit("call:invite", invitePayload);
-
           if (recipientId) {
-            // También emitir a la sala personal del usuario para que reciba la llamada aunque no esté en el chat
+            // Emitir únicamente al usuario destinatario de esta solicitud
             io.to(`usuario_${recipientId}`).emit("call:invite", invitePayload);
 
             notificacionService
@@ -704,17 +726,21 @@ export const initChatSocket = (io: Server) => {
 
         const llamada = llamadasActivas.get(solicitud_id);
         if (llamada) {
+          if (!userId || llamada.recipient_id !== userId) {
+            return;
+          }
           llamada.estado = "conectada";
           llamada.recipient_socket_id = socket.id;
           socketToSolicitudLlamada.set(socket.id, solicitud_id);
 
-          const roomName = `solicitud_${solicitud_id}`;
-          io.to(roomName).emit("call:accepted", {
+          const acceptedPayload = {
             solicitud_id,
             roomUrl: llamada.room_url,
             roomName: llamada.room_name,
             sesion_id: llamada.sesion_id,
-          });
+          };
+          io.to(`usuario_${llamada.caller_id}`).emit("call:accepted", acceptedPayload);
+          io.to(`usuario_${llamada.recipient_id}`).emit("call:accepted", acceptedPayload);
         }
       } catch (err: any) {
         console.error("Error en call:accept:", err.message);
@@ -732,12 +758,26 @@ export const initChatSocket = (io: Server) => {
           if (!solicitud_id) return;
 
           const llamada = llamadasActivas.get(solicitud_id);
+          if (
+            llamada &&
+            userId &&
+            llamada.recipient_id !== userId &&
+            llamada.caller_id !== userId
+          ) {
+            return;
+          }
           const roomName = `solicitud_${solicitud_id}`;
-
-          io.to(roomName).emit("call:rejected", {
+          const rejectedPayload = {
             solicitud_id,
             reason: reason || "Llamada rechazada",
-          });
+          };
+
+          if (llamada) {
+            io.to(`usuario_${llamada.caller_id}`).emit("call:rejected", rejectedPayload);
+            io.to(`usuario_${llamada.recipient_id}`).emit("call:rejected", rejectedPayload);
+          } else {
+            io.to(roomName).emit("call:rejected", rejectedPayload);
+          }
 
           const senderId = userId || llamada?.caller_id;
           if (senderId) {
@@ -810,6 +850,13 @@ export const initChatSocket = (io: Server) => {
           if (!llamada) {
             return;
           }
+          if (
+            userId &&
+            llamada.caller_id !== userId &&
+            llamada.recipient_id !== userId
+          ) {
+            return;
+          }
 
           // Marcar la llamada como finalizada de forma atómica antes de cualquier await
           // para evitar mensajes duplicados cuando ambos extremos cortan al mismo tiempo.
@@ -841,11 +888,13 @@ export const initChatSocket = (io: Server) => {
               .catch(() => {});
           }
 
-          io.to(roomName).emit("call:ended", {
+          const endedPayload = {
             solicitud_id,
             duracion,
             finalizado_por: userId,
-          });
+          };
+          io.to(`usuario_${llamada.caller_id}`).emit("call:ended", endedPayload);
+          io.to(`usuario_${llamada.recipient_id}`).emit("call:ended", endedPayload);
 
           let resumenTexto = "";
           if (duracion > 0) {

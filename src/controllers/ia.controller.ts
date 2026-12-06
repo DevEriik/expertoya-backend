@@ -484,7 +484,9 @@ REGLAS ESTRICTAS DE REDACCIÓN Y SEGURIDAD:
 function generarBiografiaComercialLocal(
   oficiosLista: string[],
   aniosExp: number | null,
-  bioActual: string = ""
+  bioActual: string = "",
+  nombreCompleto: string = "",
+  evitar: string[] = []
 ): string {
   const oficiosTexto =
     oficiosLista.length > 1
@@ -496,34 +498,56 @@ function generarBiografiaComercialLocal(
       ? ` con ${aniosExp} ${aniosExp === 1 ? "año" : "años"} de experiencia`
       : " con sólida trayectoria";
 
+  const expFrase =
+    aniosExp !== null && aniosExp > 0
+      ? `${aniosExp} ${aniosExp === 1 ? "año" : "años"} de experiencia`
+      : "sólida trayectoria";
+
+  const saludoNombre = nombreCompleto ? `Soy ${nombreCompleto}, especialista` : "Especialista";
+  const prefijoNombre = nombreCompleto ? `${nombreCompleto} — ` : "";
+
   const opciones = [
-    `Especialista en ${oficiosTexto}${expTexto}. Trabajo con prolijidad, puntualidad y materiales de primera calidad para brindarte soluciones seguras y duraderas. ¡Consultame sin compromiso!`,
-    `Profesional en ${oficiosTexto}${expTexto} en el rubro. Diagnósticos claros, terminaciones impecables y atención personalizada para resolver tus necesidades en tiempo y forma.`,
-    `¿Buscás un servicio confiable en ${oficiosTexto}? Cuento${expTexto} ofreciendo trabajos garantizados, asesoramiento honesto y máxima dedicación en cada detalle.`,
-    `Experto en ${oficiosTexto}${expTexto}. Me destaco por la responsabilidad, el orden en cada espacio y resultados duraderos bajo las mejores prácticas técnicas. ¡Coordinemos tu visita!`,
+    `${saludoNombre} en ${oficiosTexto}${expTexto}. Trabajo con prolijidad, puntualidad y materiales de primera calidad para brindarte soluciones seguras y duraderas. ¡Consultame sin compromiso!`,
+    `${prefijoNombre}Profesional en ${oficiosTexto}${expTexto} en el rubro. Diagnósticos claros, terminaciones impecables y atención personalizada para resolver tus necesidades en tiempo y forma.`,
+    `¿Buscás un servicio confiable en ${oficiosTexto}? ${nombreCompleto ? `Soy ${nombreCompleto} y cuento` : "Cuento"}${expTexto} ofreciendo trabajos garantizados, asesoramiento honesto y máxima dedicación en cada detalle.`,
+    `${prefijoNombre}Experto en ${oficiosTexto} (${expFrase}). Me destaco por la responsabilidad, el orden en cada espacio y resultados duraderos bajo las mejores prácticas técnicas. ¡Coordinemos tu visita!`,
+    `Más de ${expFrase} realizando trabajos de ${oficiosTexto}${nombreCompleto ? ` junto a ${nombreCompleto}` : ""}. Presupuestos transparentes, cumplimiento en los plazos y garantía real en cada proyecto.`,
   ];
 
-  const disponibles = opciones.filter(
-    (o) => o.trim().toLowerCase() !== bioActual.trim().toLowerCase()
+  const bloqueados = new Set(
+    [bioActual, ...evitar]
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
   );
-  const elegida =
-    (disponibles.length > 0 ? disponibles : opciones)[
-      Math.floor(Math.random() * (disponibles.length > 0 ? disponibles.length : opciones.length))
-    ];
+  const disponibles = opciones.filter(
+    (o) => !bloqueados.has(o.slice(0, 300).trim().toLowerCase())
+  );
+  const pool = disponibles.length > 0 ? disponibles : opciones;
+  const elegida = pool[Math.floor(Math.random() * pool.length)];
   return elegida.slice(0, 300);
 }
 
 /**
  * POST /api/ia/generate-bio
- * Genera una biografía profesional y vendedora ("Sobre mí") usando los oficios y años de experiencia.
+ * Genera una biografía profesional y vendedora ("Sobre mí") usando nombre, apellido, oficios y años de experiencia.
  */
 export const generateBio = async (req: Request, res: Response) => {
   let oficiosLimpios: string[] = [];
   let aniosExpNum: number | null = null;
+  let bioActualLimpia = "";
+  let nombreCompleto = "";
+  let evitarLista: string[] = [];
 
   try {
-    const { oficios, experiencia, anios_experiencia, bio_actual, nombre } =
-      req.body || {};
+    const {
+      oficios,
+      experiencia,
+      anios_experiencia,
+      bio_actual,
+      nombre,
+      apellido,
+      evitar,
+    } = req.body || {};
 
     if (Array.isArray(oficios)) {
       oficiosLimpios = oficios
@@ -550,11 +574,20 @@ export const generateBio = async (req: Request, res: Response) => {
       }
     }
 
-    const bioActualLimpia =
+    bioActualLimpia =
       typeof bio_actual === "string" ? bio_actual.trim() : "";
     const nombreLimpio = typeof nombre === "string" ? nombre.trim() : "";
+    const apellidoLimpio = typeof apellido === "string" ? apellido.trim() : "";
+    nombreCompleto = [nombreLimpio, apellidoLimpio].filter(Boolean).join(" ");
 
-    const textoValidar = `${oficiosLimpios.join(" ")} ${nombreLimpio}`;
+    if (Array.isArray(evitar)) {
+      evitarLista = evitar
+        .map((item) => String(item).trim())
+        .filter(Boolean)
+        .slice(-5);
+    }
+
+    const textoValidar = `${oficiosLimpios.join(" ")} ${nombreCompleto}`;
     if (contieneTerminosInapropiados(textoValidar)) {
       return res.status(400).json({
         error:
@@ -572,7 +605,9 @@ export const generateBio = async (req: Request, res: Response) => {
       const fallbackLocal = generarBiografiaComercialLocal(
         oficiosLimpios,
         aniosExpNum,
-        bioActualLimpia
+        bioActualLimpia,
+        nombreCompleto,
+        evitarLista
       );
       return res.status(200).json({
         biografia: fallbackLocal,
@@ -587,15 +622,19 @@ export const generateBio = async (req: Request, res: Response) => {
           : `${aniosExpNum} ${aniosExpNum === 1 ? "año" : "años"} de experiencia comprobable`
         : "Experiencia no especificada (enfocate en profesionalismo y calidad)";
 
-    const variacionContexto = bioActualLimpia
-      ? `\nREGLA DE VARIACIÓN: El profesional ya tiene este texto: "${bioActualLimpia}". Redactá una alternativa diferente en tono y apertura.`
-      : "";
+    const textosAEvitar = [bioActualLimpia, ...evitarLista].filter(Boolean);
+    const variacionContexto =
+      textosAEvitar.length > 0
+        ? `\nREGLA DE VARIACIÓN OBLIGATORIA: El profesional ya vio o tiene estas versiones: ${textosAEvitar
+            .map((t, i) => `(${i + 1}) "${t}"`)
+            .join(" | ")}. Redactá una alternativa RADICALMENTE DIFERENTE en gancho, tono y palabras de apertura.`
+        : "";
 
     const prompt = `Actúa como un redactor comercial experto para "ExpertoYa", plataforma de oficios y servicios técnicos en Argentina.
 
 Redactá una biografía ("Sobre mí") en primera persona, profesional, cercana y vendedora para el perfil público de este profesional:
 - Oficios / Especialidades: ${oficiosLimpios.join(", ")}
-- Años de experiencia: ${expContexto}${nombreLimpio ? `\n- Nombre: ${nombreLimpio}` : ""}${variacionContexto}
+- Años de experiencia: ${expContexto}${nombreCompleto ? `\n- Nombre y apellido: ${nombreCompleto} (incluilo de forma natural para generar cercanía y confianza)` : ""}${variacionContexto}
 
 REGLAS ESTRICTAS:
 1. LONGITUD MÁXIMA OBLIGATORIA: Máximo 280 caracteres (con espacios incluidos). Debe entrar en un campo de 300 caracteres sin cortarse.
@@ -606,7 +645,7 @@ REGLAS ESTRICTAS:
 6. Respondé EXCLUSIVAMENTE con un JSON válido:
 {"biografia": "texto de la biografía aquí"}`;
 
-    const response = await generarConFallback([{ text: prompt }], 0.75);
+    const response = await generarConFallback([{ text: prompt }], 0.85, 2500, 1);
 
     let parsedResponse: any;
     try {
@@ -629,7 +668,9 @@ REGLAS ESTRICTAS:
       const fallbackLocal = generarBiografiaComercialLocal(
         oficiosLimpios,
         aniosExpNum,
-        bioActualLimpia
+        bioActualLimpia,
+        nombreCompleto,
+        evitarLista
       );
       return res.status(200).json({ biografia: fallbackLocal, motor: "contingencia" });
     }
@@ -649,7 +690,9 @@ REGLAS ESTRICTAS:
       const fallbackLocal = generarBiografiaComercialLocal(
         oficiosLimpios,
         aniosExpNum,
-        bioActualLimpia
+        bioActualLimpia,
+        nombreCompleto,
+        evitarLista
       );
       return res.status(200).json({ biografia: fallbackLocal, motor: "contingencia" });
     }
@@ -663,7 +706,10 @@ REGLAS ESTRICTAS:
     if (oficiosLimpios.length > 0) {
       const fallbackLocal = generarBiografiaComercialLocal(
         oficiosLimpios,
-        aniosExpNum
+        aniosExpNum,
+        bioActualLimpia,
+        nombreCompleto,
+        evitarLista
       );
       return res.status(200).json({
         biografia: fallbackLocal,
