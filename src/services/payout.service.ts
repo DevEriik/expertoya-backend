@@ -1,6 +1,7 @@
 import {
   PrismaClient,
   Payout,
+  EstadoPago,
   EstadoPayout,
   MetodoPayout,
   TipoMovimientoPago,
@@ -16,6 +17,7 @@ import {
 } from "./notification.service";
 import { EmailService, emailService } from "./email.service";
 import { formatCurrency, toDecimal } from "../utils/money";
+import { emitPagoAcreditado } from "../utils/payout-events";
 
 export class PayoutService {
   constructor(
@@ -142,6 +144,20 @@ export class PayoutService {
         },
       },
     });
+
+    if (updatedPayoutResult.estado === EstadoPayout.PAGADO) {
+      emitPagoAcreditado({
+        profesionalId: updatedPayoutResult.profesional_id,
+        solicitudId: updatedPayoutResult.solicitud_id,
+        pagoId: updatedPayoutResult.pago_id,
+        payoutId: updatedPayoutResult.id,
+        monto: updatedPayoutResult.monto.toFixed(2),
+        moneda: updatedPayoutResult.pago?.moneda ?? "ARS",
+        pagadoEn: updatedPayoutResult.pagado_en,
+        estadoPago: EstadoPago.LIBERADO,
+        estadoPayout: updatedPayoutResult.estado,
+      });
+    }
 
     if (updatedPayoutWithRelation?.pago?.solicitud?.servicio?.profesional?.usuario) {
       this.notificationService.sendPushNotification(
@@ -286,6 +302,20 @@ export class PayoutService {
         },
       },
     });
+
+    if (updatedPayout.estado === EstadoPayout.PAGADO) {
+      emitPagoAcreditado({
+        profesionalId: updatedPayout.profesional_id,
+        solicitudId: updatedPayout.solicitud_id,
+        pagoId: updatedPayout.pago_id,
+        payoutId: updatedPayout.id,
+        monto: updatedPayout.monto.toFixed(2),
+        moneda: updatedPayout.pago?.moneda ?? "ARS",
+        pagadoEn: updatedPayout.pagado_en,
+        estadoPago: EstadoPago.LIBERADO,
+        estadoPayout: updatedPayout.estado,
+      });
+    }
 
     if (
       newEstado === EstadoPayout.PAGADO &&
