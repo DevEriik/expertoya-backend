@@ -40,7 +40,8 @@ export class DailyService {
 
     const timestamp = Date.now();
     const expSeconds = Math.floor(timestamp / 1000) + duracionMinutos * 60;
-    const roomName = `exp-diag-${solicitudId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)}-${timestamp.toString(36)}`;
+    const randomSuffix = Math.random().toString(36).slice(2, 7);
+    const roomName = `exp-diag-${solicitudId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)}-${timestamp.toString(36)}-${randomSuffix}`;
 
     if (!apiKey) {
       const fixedRoomUrl = process.env.DAILY_ROOM_URL?.trim();
