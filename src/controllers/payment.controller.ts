@@ -114,6 +114,36 @@ export const paymentController = {
     }
   },
 
+  getResumenProfesional: async (
+    req: AuthRequest,
+    res: Response,
+  ): Promise<void> => {
+    try {
+      const userId = req.user?.userId;
+      const rol = req.user?.rol;
+
+      if (!userId || !rol) {
+        res.status(401).json({ error: "No autenticado" });
+        return;
+      }
+
+      const profesionalIdFiltro =
+        typeof req.query.profesional_id === "string"
+          ? req.query.profesional_id
+          : undefined;
+
+      const resumen = await paymentService.getResumenProfesional(
+        userId,
+        rol,
+        profesionalIdFiltro,
+      );
+
+      res.json({ ok: true, ...resumen });
+    } catch (error: any) {
+      manejarError(res, error, "getResumenProfesional");
+    }
+  },
+
   getComprobante: async (req: AuthRequest, res: Response): Promise<void> => {
     try {
       const userId = req.user?.userId;

@@ -22,6 +22,12 @@ paymentRouter.post(
   paymentController.confirmCompletion,
 );
 
+paymentRouter.get(
+  "/profesional/resumen",
+  authMiddleware(["PROFESIONAL", "ADMIN"]),
+  paymentController.getResumenProfesional,
+);
+
 // --- Aliases compatibles con el contrato de la issue DAN-22 ---
 
 paymentRouter.post(
