@@ -90,18 +90,114 @@ async function generarConFallback(
 const construirEnlace = (oficio: string) =>
   `/busqueda?oficio=${encodeURIComponent(oficio)}`;
 
+function analizarProblemaLocal(descripcion: string): {
+  resumen: string;
+  oficios: string[];
+  urgente: boolean;
+  advertencia: string;
+} {
+  const norm = descripcion
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+
+  const reglas: { oficio: string; keywords: RegExp }[] = [
+    {
+      oficio: "Gasista",
+      keywords: /\b(gas|estufa|calefactor|termotanque|calefon|hornalla|piloto|caldera)\b/,
+    },
+    {
+      oficio: "Plomero",
+      keywords: /\b(agua|cano|canos|canilla|grifo|filtracion|perdida|inodoro|bano|cloaca|desague|tanque|ducha|pileta|destapacion)\b/,
+    },
+    {
+      oficio: "Electricista",
+      keywords: /\b(luz|cable|cables|enchufe|toma|cortocircuito|termica|disyuntor|tablero|chispa|chispas|corriente|lampara|foco|electrico|electrica)\b/,
+    },
+    {
+      oficio: "Refrigeración",
+      keywords: /\b(aire|acondicionado|split|heladera|freezer|frio|compresor)\b/,
+    },
+    {
+      oficio: "Cerrajero",
+      keywords: /\b(llave|llaves|cerradura|traba|trabada|candado|picaporte)\b/,
+    },
+    {
+      oficio: "Pintor",
+      keywords: /\b(pintura|pintar|latex|barniz|empapelar|descascarado)\b/,
+    },
+    {
+      oficio: "Albañil",
+      keywords: /\b(pared|revoque|piso|ceramico|azulejo|techo|grieta|humedad|ladrillo|cemento|losa|filtraciones)\b/,
+    },
+    {
+      oficio: "Carpintero",
+      keywords: /\b(madera|mueble|placard|bisagra|cajon|puerta|ventana|ropero)\b/,
+    },
+  ];
+
+  const matched = reglas
+    .filter((r) => r.keywords.test(norm))
+    .map((r) => r.oficio)
+    .slice(0, 3);
+
+  const oficios = matched.length > 0 ? matched : ["Albañil", "Plomero", "Electricista"];
+  const urgente =
+    /\b(olor a gas|chispa|chispas|cortocircuito|cable expuesto|cables expuestos|inundacion|fuego|humo)\b/.test(
+      norm,
+    );
+
+  return {
+    resumen:
+      matched.length > 0
+        ? `Según tu descripción, te recomendamos consultar con: ${oficios.join(", ")}.`
+        : "No detectamos un rubro específico en el texto, pero estos especialistas pueden ayudarte.",
+    oficios,
+    urgente,
+    advertencia: urgente
+      ? "Posible situación de riesgo: cortá el suministro eléctrico o la llave de gas si corresponde antes de manipular la zona."
+      : "",
+  };
+}
+
 export const analizarProblemaVisual = async (req: Request, res: Response) => {
   const imagen = req.file;
+  const descripcion: string = (req.body?.descripcion ?? req.body?.texto ?? "")
+    .toString()
+    .trim();
 
   try {
-    const descripcion: string = (req.body?.descripcion ?? req.body?.texto ?? "")
-      .toString()
-      .trim();
-
     if (!imagen && !descripcion) {
       return res
         .status(400)
         .json({ error: "Por favor, adjunta una foto o describe el problema." });
+    }
+
+    const apiKey = (
+      process.env.GEMINI_API_KEY ||
+      process.env.GOOGLE_API_KEY ||
+      ""
+    ).trim();
+
+    if (!apiKey) {
+      if (!descripcion) {
+        return res.status(400).json({
+          error:
+            "El análisis automático de imágenes no está disponible en este momento. Describí el problema por escrito para ayudarte al instante.",
+        });
+      }
+      const local = analizarProblemaLocal(descripcion);
+      return res.status(200).json({
+        oficios_sugeridos: local.oficios,
+        oficios: local.oficios.map((nombre) => ({
+          nombre,
+          enlace: construirEnlace(nombre),
+        })),
+        resumen: local.resumen,
+        urgente: local.urgente,
+        advertencia: local.advertencia || null,
+        motor: "contingencia",
+      });
     }
 
     const contextoUsuario = descripcion
@@ -133,7 +229,7 @@ Devuelve SOLO JSON válido, sin texto extra.`;
     }
     partsToSend.push({ text: prompt });
 
-    const response = await generarConFallback(partsToSend);
+    const response = await generarConFallback(partsToSend, 0.3, 4500, 1);
 
     let parsedResponse: any;
     try {
@@ -192,6 +288,21 @@ Devuelve SOLO JSON válido, sin texto extra.`;
       "| mensaje:",
       error?.message,
     );
+
+    if (descripcion) {
+      const local = analizarProblemaLocal(descripcion);
+      return res.status(200).json({
+        oficios_sugeridos: local.oficios,
+        oficios: local.oficios.map((nombre) => ({
+          nombre,
+          enlace: construirEnlace(nombre),
+        })),
+        resumen: local.resumen,
+        urgente: local.urgente,
+        advertencia: local.advertencia || null,
+        motor: "contingencia",
+      });
+    }
 
     if (error?.status === 429) {
       return res.status(429).json({

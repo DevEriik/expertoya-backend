@@ -64,6 +64,7 @@ const CANAL_CRITICO = "critical";
 
 export interface NotificationData {
   type: string;
+  targetUserId?: string;
   solicitudId?: string;
   pagoId?: string;
   role?: string;
@@ -354,6 +355,7 @@ export class NotificacionService {
       where: {
         critica: true,
         leida: false,
+        tipo: { not: "LLAMADA_ENTRANTE" },
         intentosReenvio: { lt: MAX_REINTENTOS_CRITICA },
         OR: [{ ultimoEnvioAt: null }, { ultimoEnvioAt: { lt: limite } }],
       },
@@ -395,13 +397,14 @@ export class NotificacionService {
       `${nombreLlamante} te está llamando`,
       {
         type: "LLAMADA_ENTRANTE",
+        targetUserId: userId,
         solicitudId,
         roomUrl: extra?.roomUrl,
         callerName: nombreLlamante,
         callerAvatar: extra?.callerAvatar ?? undefined,
         sesionId: extra?.sesionId,
         ruta: `/llamada/${solicitudId}`,
-        critica: true,
+        critica: false,
       },
     );
   }
