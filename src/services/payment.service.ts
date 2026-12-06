@@ -37,6 +37,10 @@ import {
 import { EmailService, EmailOptions, emailService } from "./email.service"; // Importar la clase, interfaz y la instancia
 import { ReceiptService, receiptService } from "./receipt.service";
 import { emitToRoom } from "../sockets/io";
+import {
+  emitPagoAcreditado,
+  emitPagoLiberado,
+} from "../utils/payout-events";
 
 interface CreatePreferenceResult {
   pago_id: string;
@@ -120,6 +124,13 @@ interface ResumenProfesionalResult {
     retenido: string;
   };
   items: ResumenProfesionalItem[];
+}
+
+interface LiberatePaymentTxResult {
+  pago: PagoEscrow;
+  payout: Payout | null;
+  profesionalId: string;
+  moneda: string;
 }
 
 export class PaymentService {
@@ -917,12 +928,23 @@ export class PaymentService {
    * Devuelve el resumen de saldo escrow de un profesional.
    *
    * - Un PROFESIONAL solo puede consultar sus propios pagos.
-   * - Un ADMIN puede filtrar por `profesional_id`; sin filtro ve todos.
+   * - Un ADMIN sin `profesional_id` recibe un resumen válido vacío; con el
+   *   filtro consulta a ese profesional.
+   *
+   * Solo se consideran pagos LIBERADO y RETENIDO. Los pagos FALLIDO,
+   * CANCELADO, REEMBOLSADO, CONTRACARGO, EN_DISPUTA y REVISION_MANUAL no
+   * forman parte del saldo disponible.
    *
    * Criterio de totales (siempre sobre `monto_neto_profesional`):
-   * - `retenido`: pagos RETENIDO, EN_DISPUTA o REVISION_MANUAL (aún en escrow).
-   * - `liberado_pendiente`: pagos LIBERADO con payout PENDIENTE o PROCESANDO.
-   * - `acreditado`: pagos LIBERADO con payout PAGADO.
+   * - `retenido`: pagos RETENIDO.
+   * - `liberado_pendiente`: pagos LIBERADO cuyo payout aún no fue acreditado.
+   * - `acreditado`: pagos LIBERADO con payout acreditado (`PAGADO` o con
+   *   `pagado_en`).
+   *
+   * Si una solicitud tuvo varios intentos de pago, se devuelve una sola fila
+   * (la de mayor prioridad: LIBERADO acreditado > LIBERADO pendiente >
+   * RETENIDO). Los totales se calculan sobre esas filas canónicas y `items`
+   * se limita a los 50 más recientes.
    *
    * @param userId ID del usuario autenticado.
    * @param userRole Rol del usuario autenticado.
@@ -934,10 +956,19 @@ export class PaymentService {
     userRole: string,
     profesionalIdFiltro?: string,
   ): Promise<ResumenProfesionalResult> {
+    const totalesVacios = {
+      liberado_pendiente: "0.00",
+      acreditado: "0.00",
+      retenido: "0.00",
+    };
+
     let profesionalId: string | undefined;
 
     if (userRole === "ADMIN") {
       profesionalId = profesionalIdFiltro;
+      if (!profesionalId) {
+        return { moneda: "ARS", totales: totalesVacios, items: [] };
+      }
     } else if (userRole === "PROFESIONAL") {
       profesionalId = userId;
     } else {
@@ -946,12 +977,11 @@ export class PaymentService {
       );
     }
 
-    const where: Prisma.PagoEscrowWhereInput = profesionalId
-      ? { solicitud: { servicio: { profesional_id: profesionalId } } }
-      : {};
-
     const pagos = await this.prismaClient.pagoEscrow.findMany({
-      where,
+      where: {
+        estado_pago: { in: [EstadoPago.LIBERADO, EstadoPago.RETENIDO] },
+        solicitud: { servicio: { profesional_id: profesionalId } },
+      },
       include: {
         solicitud: {
           include: {
@@ -969,15 +999,32 @@ export class PaymentService {
       orderBy: [{ fecha_pago: "desc" }, { creado_en: "desc" }],
     });
 
-    const estadosRetenidos: EstadoPago[] = [
-      EstadoPago.RETENIDO,
-      EstadoPago.EN_DISPUTA,
-      EstadoPago.REVISION_MANUAL,
-    ];
-    const estadosPayoutPendiente: EstadoPayout[] = [
-      EstadoPayout.PENDIENTE,
-      EstadoPayout.PROCESANDO,
-    ];
+    const esAcreditado = (pago: (typeof pagos)[number]): boolean =>
+      !!pago.payout &&
+      (pago.payout.estado === EstadoPayout.PAGADO ||
+        !!pago.payout.pagado_en);
+
+    const prioridad = (pago: (typeof pagos)[number]): number => {
+      if (pago.estado_pago === EstadoPago.LIBERADO) {
+        return esAcreditado(pago) ? 3 : 2;
+      }
+      if (pago.estado_pago === EstadoPago.RETENIDO) {
+        return 1;
+      }
+      return 0;
+    };
+
+    // `pagos` ya viene ordenado del más reciente al más antiguo, por lo que
+    // ante igual prioridad se conserva la primera fila encontrada.
+    const canonicos = new Map<string, (typeof pagos)[number]>();
+    for (const pago of pagos) {
+      const actual = canonicos.get(pago.solicitud_id);
+      if (!actual || prioridad(pago) > prioridad(actual)) {
+        canonicos.set(pago.solicitud_id, pago);
+      }
+    }
+
+    const filas = Array.from(canonicos.values());
 
     const totales = {
       liberado_pendiente: toDecimal(0),
@@ -985,50 +1032,64 @@ export class PaymentService {
       retenido: toDecimal(0),
     };
 
-    const items: ResumenProfesionalItem[] = pagos.map((pago) => {
-      if (pago.estado_pago === EstadoPago.LIBERADO && pago.payout) {
-        if (estadosPayoutPendiente.includes(pago.payout.estado)) {
-          totales.liberado_pendiente = totales.liberado_pendiente.plus(
-            pago.monto_neto_profesional,
-          );
-        } else if (pago.payout.estado === EstadoPayout.PAGADO) {
+    for (const pago of filas) {
+      if (pago.estado_pago === EstadoPago.LIBERADO) {
+        if (esAcreditado(pago)) {
           totales.acreditado = totales.acreditado.plus(
             pago.monto_neto_profesional,
           );
+        } else {
+          totales.liberado_pendiente = totales.liberado_pendiente.plus(
+            pago.monto_neto_profesional,
+          );
         }
-      } else if (estadosRetenidos.includes(pago.estado_pago)) {
+      } else if (pago.estado_pago === EstadoPago.RETENIDO) {
         totales.retenido = totales.retenido.plus(
           pago.monto_neto_profesional,
         );
       }
+    }
 
-      return {
-        solicitud_id: pago.solicitud_id,
-        servicio:
-          pago.solicitud.servicio.titulo_servicio ||
-          pago.solicitud.servicio.oficio.nombre_oficio,
-        cliente: `${pago.solicitud.cliente.nombre} ${pago.solicitud.cliente.apellido}`.trim(),
-        fecha_liberacion: pago.fecha_liberacion
-          ? pago.fecha_liberacion.toISOString()
-          : null,
-        monto_total: pago.monto_total.toFixed(2),
-        comision_plataforma: pago.comision_plataforma.toFixed(2),
-        fee_mp: pago.fee_mp.toFixed(2),
-        neto_profesional: pago.monto_neto_profesional.toFixed(2),
-        pago_estado: pago.estado_pago,
-        payout: pago.payout
-          ? {
-              estado: pago.payout.estado,
-              monto: pago.payout.monto.toFixed(2),
-              metodo: pago.payout.metodo,
-              pagado_en: pago.payout.pagado_en,
-            }
-          : null,
-      };
-    });
+    const LIMITE_ITEMS = 50;
+    const items: ResumenProfesionalItem[] = filas
+      .slice(0, LIMITE_ITEMS)
+      .map((pago) => {
+        const pagadoEn = pago.payout
+          ? pago.payout.pagado_en ??
+            (pago.payout.estado === EstadoPayout.PAGADO
+              ? pago.payout.creado_en
+              : null)
+          : null;
+
+        return {
+          solicitud_id: pago.solicitud_id,
+          servicio:
+            pago.solicitud.servicio.titulo_servicio ||
+            pago.solicitud.servicio.oficio.nombre_oficio,
+          cliente: `${pago.solicitud.cliente.nombre} ${pago.solicitud.cliente.apellido}`.trim(),
+          fecha_liberacion: pago.fecha_liberacion
+            ? pago.fecha_liberacion.toISOString()
+            : pago.solicitud.liberado_en
+              ? pago.solicitud.liberado_en.toISOString()
+              : null,
+          monto_total: pago.monto_total.toFixed(2),
+          comision_plataforma: pago.comision_plataforma.toFixed(2),
+          fee_mp: pago.fee_mp.toFixed(2),
+          neto_profesional: pago.monto_neto_profesional.toFixed(2),
+          pago_estado: pago.estado_pago,
+          payout: pago.payout
+            ? {
+                estado: pago.payout.estado,
+                monto: pago.payout.monto.toFixed(2),
+                metodo: pago.payout.metodo,
+                pagado_en: pagadoEn,
+              }
+            : null,
+        };
+      });
 
     return {
-      moneda: pagos[0]?.moneda ?? "ARS",
+      moneda: filas[0]?.moneda ?? "ARS",
       totales: {
         liberado_pendiente: totales.liberado_pendiente.toFixed(2),
         acreditado: totales.acreditado.toFixed(2),
@@ -1258,8 +1319,8 @@ export class PaymentService {
     motivo?: string,
     override: boolean = false,
   ): Promise<PagoEscrow> {
-    return this.prismaClient.$transaction(
-      async (tx) => {
+    const resultado = await this.prismaClient.$transaction(
+      async (tx): Promise<LiberatePaymentTxResult> => {
         const solicitud = await tx.solicitudTrabajo.findUnique({
           where: { id: solicitudId },
           include: {
@@ -1286,7 +1347,12 @@ export class PaymentService {
 
         if (pagoActivo.estado_pago === EstadoPago.LIBERADO) {
           console.log(`Pago ${pagoId} ya estaba LIBERADO. Idempotencia.`);
-          return pagoActivo; // Idempotente
+          return {
+            pago: pagoActivo,
+            payout: solicitud.payout,
+            profesionalId: solicitud.servicio.profesional.id,
+            moneda: pagoActivo.moneda,
+          }; // Idempotente
         }
 
         if (solicitud.disputas.length > 0) {
@@ -1342,6 +1408,8 @@ export class PaymentService {
                 ? EstadoPayout.PAGADO
                 : EstadoPayout.PENDIENTE, // Usar EstadoPayout
             metodo: env.PAYOUT_MODE,
+            pagado_en:
+              env.PAYOUT_MODE === "SIMULADO" ? new Date() : null,
             referencia:
               env.PAYOUT_MODE === "SIMULADO"
                 ? `SIM-${solicitud.id}-${Date.now()}`
@@ -1429,7 +1497,12 @@ export class PaymentService {
                   <p>¡Felicidades por tu trabajo!</p>`,
         });
 
-        return updatedPago;
+        return {
+          pago: updatedPago,
+          payout,
+          profesionalId: solicitud.servicio.profesional.id,
+          moneda: pagoActivo.moneda,
+        };
       },
       {
         maxWait: 5000,
@@ -1437,6 +1510,27 @@ export class PaymentService {
         isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
       },
     );
+
+    if (resultado.payout) {
+      const evento = {
+        profesionalId: resultado.profesionalId,
+        solicitudId,
+        pagoId: resultado.pago.id,
+        payoutId: resultado.payout.id,
+        monto: resultado.payout.monto.toFixed(2),
+        moneda: resultado.moneda,
+        pagadoEn: resultado.payout.pagado_en,
+        estadoPago: resultado.pago.estado_pago,
+        estadoPayout: resultado.payout.estado,
+      };
+
+      emitPagoLiberado(evento);
+      if (resultado.payout.estado === EstadoPayout.PAGADO) {
+        emitPagoAcreditado(evento);
+      }
+    }
+
+    return resultado.pago;
   }
 
   /**
