@@ -30,12 +30,30 @@ export const buscarProfesionales = async (
     disponible: true,
   };
 
-  if (nombre) {
-    where.OR = [
-      { usuario: { nombre: { contains: nombre, mode: "insensitive" } } },
-      { usuario: { apellido: { contains: nombre, mode: "insensitive" } } },
-      { descripcion_perfil: { contains: nombre, mode: "insensitive" } },
+  if (nombre && nombre.trim()) {
+    const term = nombre.trim();
+    const tokens = term.split(/\s+/).filter(Boolean);
+    const orConditions: any[] = [
+      { usuario: { nombre: { contains: term, mode: "insensitive" } } },
+      { usuario: { apellido: { contains: term, mode: "insensitive" } } },
+      { descripcion_perfil: { contains: term, mode: "insensitive" } },
+      {
+        oficios: {
+          some: { nombre_oficio: { contains: term, mode: "insensitive" } },
+        },
+      },
     ];
+    if (tokens.length > 1) {
+      orConditions.push({
+        AND: tokens.map((token) => ({
+          OR: [
+            { usuario: { nombre: { contains: token, mode: "insensitive" } } },
+            { usuario: { apellido: { contains: token, mode: "insensitive" } } },
+          ],
+        })),
+      });
+    }
+    where.OR = orConditions;
   }
   if (direccion && !tieneCoords) {
     const rawDireccion = direccion.trim();
