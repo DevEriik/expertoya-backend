@@ -1469,6 +1469,19 @@ export class PaymentService {
             critica: true,
           },
         );
+        const nombreProfesional = `${solicitud.servicio.profesional.usuario.nombre} ${solicitud.servicio.profesional.usuario.apellido ?? ""}`.trim() || "el profesional";
+        this.notificationService.sendPushNotification(
+          solicitud.cliente_id,
+          "¡Trabajo finalizado! Contanos tu experiencia",
+          `Dejá tu reseña sobre ${nombreProfesional} por "${solicitud.servicio.titulo_servicio}".`,
+          {
+            type: "RATE_SERVICE_REMINDER",
+            solicitudId: solicitud.id,
+            profesionalId: solicitud.servicio.profesional.id,
+            ruta: `/mis-solicitudes?solicitudId=${solicitud.id}`,
+            critica: false,
+          },
+        );
         this.emailService.sendCustomEmail({
           to: solicitud.cliente.email,
           subject: "¡Pago de solicitud liberado! ✅",
