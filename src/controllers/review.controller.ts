@@ -307,10 +307,11 @@ export const crearResena = async (
         `Nueva reseña (${calificacionNum}★)`,
         `${nombreCliente} calificó tu trabajo "${solicitud.servicio.titulo_servicio}".`,
         {
-          type: "NUEVA_RESENA",
+          type: "NEW_REVIEW",
           solicitudId: solicitud.id,
           resenaId: resultado.resena.id,
-          ruta: "/notificaciones",
+          profesionalId,
+          ruta: `/edit-profile?openReviews=1&resenaId=${resultado.resena.id}`,
           critica: false,
         },
       )

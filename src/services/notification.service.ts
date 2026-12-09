@@ -76,6 +76,7 @@ export interface NotificationData {
   callerAvatar?: string | null;
   sesionId?: string;
   resenaId?: string;
+  profesionalId?: string;
   mensajeId?: string;
 }
 
